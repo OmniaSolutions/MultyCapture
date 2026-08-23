@@ -1,8 +1,10 @@
-"""Screenshot preparation for documents: highlight the action point and shrink.
+"""Screenshot preparation for documents: mark the action point and shrink.
 
 Uses the mouse position stored on each event to draw a highlight ring where the
-user clicked/scrolled, then downscales and re-encodes so embedded images stay a
-sensible size in the output document.
+user clicked or scrolled, and beside it a small mouse glyph with the button that
+was used filled in — a ring alone cannot tell a left-click from a right-click.
+Then downscales and re-encodes so embedded images stay a sensible size in the
+output document.
 """
 
 from __future__ import annotations
@@ -13,9 +15,131 @@ from typing import Optional, TYPE_CHECKING
 if TYPE_CHECKING:
     from PIL.Image import Image
 
+# One accent colour for everything the reader is meant to look at.
+_ACCENT = (255, 48, 24)
+_EDGE = (24, 24, 24)
+_BODY = (255, 255, 255)
 
-def highlight_point(image: "Image", x: int, y: int) -> "Image":
-    """Draw a translucent highlight ring centred on (x, y) in image pixels."""
+# Glyphs ``highlight_point`` knows how to draw. Anything else draws the ring
+# alone, so an event type added later degrades rather than raises.
+MARKERS = (
+    "left", "right", "middle",
+    "scroll_up", "scroll_down", "scroll_left", "scroll_right",
+)
+
+_WHEEL_MARKERS = frozenset(m for m in MARKERS if m == "middle" or m.startswith("scroll_"))
+
+
+def _draw_arrow(draw, direction: str, box: tuple[float, float, float, float], pad: float) -> None:
+    """A solid triangle just outside the mouse body, pointing the way of the scroll."""
+    x0, y0, x1, y1 = box
+    a = pad * 0.8          # width across the arrow's base
+    gap = pad * 0.15
+    cx = (x0 + x1) / 2
+    cy = (y0 + y1) / 2
+
+    if direction == "up":
+        pts = [(cx, y0 - gap - a * 0.8), (cx - a / 2, y0 - gap), (cx + a / 2, y0 - gap)]
+    elif direction == "down":
+        pts = [(cx, y1 + gap + a * 0.8), (cx - a / 2, y1 + gap), (cx + a / 2, y1 + gap)]
+    elif direction == "left":
+        pts = [(x0 - gap - a * 0.8, cy), (x0 - gap, cy - a / 2), (x0 - gap, cy + a / 2)]
+    else:
+        pts = [(x1 + gap + a * 0.8, cy), (x1 + gap, cy - a / 2), (x1 + gap, cy + a / 2)]
+
+    draw.polygon(pts, fill=_ACCENT + (255,), outline=_EDGE + (255,))
+
+
+def _mouse_glyph(w: int, marker: str) -> "Image":
+    """A mouse seen from above, on its own transparent canvas.
+
+    ``w`` is the width of the mouse body; the canvas is padded around it to hold
+    the drop shadow and the scroll arrow.
+    """
+    from PIL import Image, ImageChops, ImageDraw
+
+    h = round(w * 1.55)
+    pad = round(w * 0.75)
+    canvas = Image.new("RGBA", (w + 2 * pad, h + 2 * pad), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(canvas)
+
+    x0, y0 = float(pad), float(pad)
+    x1, y1 = float(pad + w), float(pad + h)
+    cx = x0 + w / 2
+    waist = y0 + h * 0.44          # where the buttons end and the body begins
+    line = max(2, round(w / 12))
+    radius = w / 2
+
+    # A soft drop shadow, so the glyph reads on a light or a dark screenshot.
+    draw.rounded_rectangle(
+        [x0 + line, y0 + line, x1 + line, y1 + line],
+        radius=radius, fill=(0, 0, 0, 60),
+    )
+    draw.rounded_rectangle(
+        [x0, y0, x1, y1], radius=radius,
+        fill=_BODY + (240,), outline=_EDGE + (255,), width=line,
+    )
+
+    # The button that was pressed, clipped to the rounded body so the fill does
+    # not spill out of the corners.
+    shade = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    sdraw = ImageDraw.Draw(shade)
+    if marker == "left":
+        sdraw.rectangle([x0, y0, cx, waist], fill=_ACCENT + (235,))
+    elif marker == "right":
+        sdraw.rectangle([cx, y0, x1, waist], fill=_ACCENT + (235,))
+    if shade.getbbox() is not None:
+        mask = Image.new("L", canvas.size, 0)
+        ImageDraw.Draw(mask).rounded_rectangle([x0, y0, x1, y1], radius=radius, fill=255)
+        shade.putalpha(ImageChops.multiply(shade.getchannel("A"), mask))
+        canvas.alpha_composite(shade)
+
+    # The split between the buttons, and the line they end at.
+    draw.line([(cx, y0 + line), (cx, waist)], fill=_EDGE + (255,), width=line)
+    draw.line([(x0 + line, waist), (x1 - line, waist)], fill=_EDGE + (255,), width=line)
+
+    # The wheel sits on the split, and is filled for a scroll or a middle-click.
+    ww = max(2, round(w * 0.2))
+    draw.rounded_rectangle(
+        [cx - ww / 2, y0 + h * 0.14, cx + ww / 2, waist - h * 0.06],
+        radius=ww / 2,
+        fill=(_ACCENT if marker in _WHEEL_MARKERS else _BODY) + (255,),
+        outline=_EDGE + (255,), width=max(1, line // 2),
+    )
+
+    if marker.startswith("scroll_"):
+        _draw_arrow(draw, marker.split("_", 1)[1], (x0, y0, x1, y1), pad)
+
+    return canvas
+
+
+def _place_glyph(overlay: "Image", x: int, y: int, r_outer: int, marker: str) -> None:
+    """Composite the glyph beside the ring, never over it and never off the image."""
+    width, height = overlay.size
+    glyph = _mouse_glyph(max(20, round(r_outer * 1.15)), marker)
+    gw, gh = glyph.size
+    if gw > width or gh > height:
+        return          # too small an image to carry a legible glyph
+
+    offset = round(r_outer * 0.45)
+    gx, gy = x + offset, y + offset
+    if gx + gw > width:
+        gx = x - offset - gw        # flip to the other side rather than clip
+    if gy + gh > height:
+        gy = y - offset - gh
+    gx = max(0, min(gx, width - gw))
+    gy = max(0, min(gy, height - gh))
+
+    overlay.alpha_composite(glyph, dest=(int(gx), int(gy)))
+
+
+def highlight_point(
+    image: "Image", x: int, y: int, marker: Optional[str] = None
+) -> "Image":
+    """Draw a translucent highlight ring centred on (x, y) in image pixels.
+
+    ``marker`` — one of ``MARKERS`` — adds the mouse glyph next to the ring.
+    """
     from PIL import Image, ImageDraw
 
     base = image.convert("RGBA")
@@ -36,6 +160,9 @@ def highlight_point(image: "Image", x: int, y: int) -> "Image":
             outline=(255, 48, 24, alpha), width=width,
         )
 
+    if marker in MARKERS:
+        _place_glyph(overlay, x, y, r_outer, marker)
+
     return Image.alpha_composite(base, overlay).convert("RGB")
 
 
@@ -44,6 +171,7 @@ def prepare_for_doc(
     point: Optional[tuple[int, int]] = None,
     max_width: int = 1200,
     jpeg_quality: int = 82,
+    marker: Optional[str] = None,
 ) -> io.BytesIO:
     """Annotate (optional), downscale to ``max_width``, encode to JPEG bytes.
 
@@ -53,7 +181,7 @@ def prepare_for_doc(
 
     img = image
     if point is not None:
-        img = highlight_point(img, point[0], point[1])
+        img = highlight_point(img, point[0], point[1], marker)
 
     if img.width > max_width:
         ratio = max_width / img.width

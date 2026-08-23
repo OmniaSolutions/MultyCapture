@@ -136,7 +136,7 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"start from this .docx (templates live in {paths.templates_dir()})",
     )
     doc.add_argument("--title", default=None, help="document title")
-    doc.add_argument("--no-annotate", action="store_true", help="do not draw click highlights")
+    doc.add_argument("--no-annotate", action="store_true", help="do not mark the click point or the button used")
     doc.add_argument(
         "--no-ocr", action="store_true",
         help="do not read the on-screen label each click landed on (faster)",

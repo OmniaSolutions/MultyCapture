@@ -99,7 +99,10 @@ because they are actions rather than text.
 ## The document you get
 
 Each step is a heading, a sentence, and the screenshot taken at the moment of
-the click, with the click point highlighted. A step reads like this:
+the click, with the click point highlighted. Beside the highlight is a small
+mouse icon with the button that was used filled in — left, right, or the wheel,
+which also carries an arrow for the direction a scroll went. A step reads like
+this:
 
 > **Step 4**
 > Click "Save" in "Orders".
@@ -342,7 +345,7 @@ mc doc --last               # build a document from the most recent recording
 | `--raw` | one step per event, no condensing |
 | `--no-ocr` | do not name what was clicked (faster) |
 | `--no-outcomes` | do not describe what changed after each step |
-| `--no-annotate` | do not highlight the click point on screenshots |
+| `--no-annotate` | do not mark the click point or the button used |
 | `--max-width PX` | screenshot width limit (default 1200) |
 
 The command line does not use an AI backend. Rewriting is a tray feature,

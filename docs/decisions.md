@@ -667,3 +667,39 @@ slow" complaint into a number before the user commits to the wait.
   test exists to avoid.
 - *Run the probe on the GUI thread.* Freezes the application for the duration
   of the call — up to the full hour the Ollama timeout now allows.
+
+
+---
+
+## 2026-08-23 — The screenshot says which mouse button, not just where
+
+**Decision.** Beside the highlight ring, the document draws a small mouse seen
+from above with the button that was used filled in: left, right, middle, or the
+wheel with an arrow for the direction a scroll went. The glyph is drawn at
+document-generation time, from `ClickDetail.button` and `ScrollDetail`, and the
+name of the glyph comes from `steps.pointer_marker` — which shares
+`scroll_direction` with `steps.describe`, so the picture and the sentence cannot
+drift apart.
+
+**Rationale.** The ring answers "where" and nothing else. A right-click and a
+left-click on the same button produced identical pictures, and the distinction
+survived only in the sentence above them — which is exactly the part a reader
+working through a procedure skims. A reader who is following along rather than
+reading looks at the image first.
+
+**Alternatives rejected.**
+
+- *Burn the mark into the PNG during recording.* The captures are the raw
+  material: annotation is a rendering decision, and re-rendering an old session
+  with a better mark is worth keeping possible. It would also have applied to
+  new recordings only.
+- *Say it in the caption instead.* The caption already carries the application
+  name, and a second line of small grey text is not what a skimming reader sees.
+- *Draw the glyph over the click point.* It would cover the thing the reader is
+  being told to click. It sits diagonally outside the ring instead, and flips to
+  the other side when a click near an edge would push it off the image.
+
+**Not covered.** Double-click and drag, which a reader would want marked just as
+much. Neither is recorded: `Recorder._on_click` hardcodes `click_count=1`, and
+only the `down` edge is captured, so a release point exists nowhere. Both need
+recorder and schema work before there is anything to draw.
