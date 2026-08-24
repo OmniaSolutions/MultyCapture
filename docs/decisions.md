@@ -703,3 +703,129 @@ reading looks at the image first.
 much. Neither is recorded: `Recorder._on_click` hardcodes `click_count=1`, and
 only the `down` edge is captured, so a release point exists nowhere. Both need
 recorder and schema work before there is anything to draw.
+
+
+---
+
+## 2026-08-24 — The recorder ignores MultyCapture's own interface
+
+**Decision.** Two mechanisms, because our interface reaches the screen in two
+different ways. `Recorder._emit` drops any event whose active window carries our
+own pid — the tray runs the recorder in-process, so that identifies the settings
+dialogs exactly. And `Recorder.suspend()` / `resume()`, called by the tray on its
+menu's `aboutToShow` / `aboutToHide`, cover the menu.
+
+**Rationale.** Stopping a recording from the tray was itself a recorded click:
+the document ended with a step reading "Click in MultyCapture" over a screenshot
+of our own menu covering the user's work. The dialogs are worse than untidy —
+the AI-credentials dialog takes an API key, and the screenshot is taken in
+`_emit`, so the key would be sitting in a PNG in the capture folder. The pid
+test now runs before the grab, not after it.
+
+The menu needs its own answer because it is a popup: under X11 it is
+override-redirect and need not become the active window at all, so the pid test
+cannot be relied on to see it. Suspension flushes the pending typing buffer as
+it engages, while the user's application is still the active one — held instead,
+the text would be emitted when the menu closed and attributed to the wrong
+window. Modifiers stay tracked through a suspension, so Ctrl held while the menu
+opens still produces `ctrl+s` afterwards rather than a bare `s`.
+
+**Alternatives rejected.**
+
+- *Pid alone.* Cannot see the popup menu, which is the case the user actually
+  hit.
+- *Suspension alone, driven from every UI entry point.* Every future dialog
+  would have to remember to ask for it. The pid test needs nothing remembered.
+- *Blanking our windows out of the screenshot afterwards.* The screenshot would
+  still have been taken, and the step would still be in the document.
+
+**Failure mode considered.** A suspension that is never released records nothing
+for the rest of the session, in silence. `_poll_state` already runs every 400 ms
+to notice a hotkey stop; it now re-asserts `resume()` whenever the recorder is
+suspended and the menu is not on screen. `resume()` is idempotent, so this costs
+nothing.
+
+
+---
+
+## 2026-08-24 — No notification while a recording is live
+
+**Decision.** `TrayApp._notify` sets the tooltip and stops there whenever
+`self._recording` is true. `_begin` no longer announces "Recording started" at
+all. The countdown message is given a life shorter than the countdown —
+`max(1000, (start_delay - 1) * 1000)` — instead of a fixed four seconds.
+
+**Rationale.** "Recording started" was posted *after* `Recorder.start()` had
+already gone live, with a four-second life. Measured on a real session of 14
+events: it is in shots 1, 2 and 3 — the first 3.8 seconds — in the top-right
+corner, camera icon and all, over the user's work. Every recording began with
+three contaminated screenshots.
+
+The guard is on `_notify` rather than on the one message that caused it. A
+notification is drawn on the screen we are photographing; that is true of every
+message, and the next one added would have been in shot too. The fixed
+four-second life had the same latent fault: harmless against the default 5s
+countdown, and in the first screenshot for anyone who shortened the delay.
+
+The words are not lost — the tooltip carries them, and it is not on the screen
+being captured. The countdown message now also names Ctrl+Alt+Q, so stopping
+needs neither the menu nor a second popup.
+
+**Alternatives rejected.**
+
+- *Shorten the popup and keep it.* Whether a notification daemon honours
+  `expire_timeout` is not ours to decide; several ignore it. A popup that must
+  not appear must not be sent.
+- *Post it before the recorder starts, then start.* That is what the countdown
+  already is. Adding a second wait to cover the popup makes the delay the user
+  chose a lie.
+- *Detect our own notification window and crop it out.* The screenshot would
+  still have been taken with it in, and the popup can be positioned anywhere.
+
+**Kept.** The failure message from `_begin` still pops: `self._recording` is
+false on that path, and it is the one message the user must not miss.
+
+
+---
+
+## 2026-08-24 — The click that stops a recording is unwritten afterwards
+
+**Decision.** `SessionWriter.discard_last_event` truncates the last JSON line,
+deletes its screenshot and releases its sequence number.
+`Recorder.discard_last_click` calls it when the last event is a click less than
+three seconds old. The tray asks on `activated` and on the menu's
+`aboutToShow` — the two moments a click can have landed on the tray icon.
+
+**Rationale.** The tray icon lives in the panel, and clicking a panel does not
+change the active window. Measured on a real session: event 14 of 14 is "click,
+Terminal" — the click on the tray icon that ended the recording, indistinguishable
+from the user's own work by every test available at the time it is written.
+Neither the pid check nor menu suspension can see it, because both learn about
+it from Qt, after pynput has already delivered it and the screenshot is on disk.
+
+Taking it back is therefore the only honest option: whatever is written the
+instant the button goes down cannot be filtered, only undone. Both entry points
+are covered because a left-click stops the recording and a right-click opens the
+menu, and either can be the last thing in a session.
+
+The guards keep it from eating real work. Only a click — if the last event is
+typing, the tray click was never recorded and the user's text must survive. Only
+a recent one — a three-second window covers Qt's delivery latency and nothing
+that could plausibly be someone's real last action.
+
+The sequence number is released rather than skipped: numbers name the screenshot
+files, and a gap in them reads as a missing capture rather than a deliberate
+one. The truncation is computed from a byte count kept as lines are written,
+because `tell()` on a text file returns an opaque cookie rather than an offset,
+and it starts from the file's existing size so reopening a session cannot
+truncate away someone else's events.
+
+**Alternatives rejected.**
+
+- *Drop clicks that land on the tray icon's rectangle.* `QSystemTrayIcon.geometry()`
+  is empty under StatusNotifierItem, which is the protocol in use on this
+  desktop — see the note in `gui/notify.py`.
+- *Stop only by hotkey and remove the click-to-stop.* Ctrl+Alt+Q is already
+  never recorded, but taking away the obvious way to stop is a worse tool.
+- *Filter it when the document is generated.* The event and the screenshot would
+  still be in the capture, and the capture is what a later re-render reads.

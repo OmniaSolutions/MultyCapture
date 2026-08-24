@@ -125,6 +125,12 @@ class TrayApp:
     def _build_menu(self) -> None:
         self.menu = QMenu()
 
+        # Operating the tray is not part of the procedure being recorded. The
+        # menu is a popup and need not become the active window, so the
+        # recorder's own-window test cannot see it; it is told directly.
+        self.menu.aboutToShow.connect(self._suspend_capture)
+        self.menu.aboutToHide.connect(self._resume_capture)
+
         self.act_start = QAction("Start recording", self.menu)
         self.act_start.triggered.connect(self.start_recording)
         self.menu.addAction(self.act_start)
@@ -430,7 +436,14 @@ class TrayApp:
         self._counting = True
         self._remaining = self.start_delay
         self._update_countdown_icon()
-        self._notify("Recording", f"Starting in {self._remaining}s…")
+        # Given a life shorter than the countdown: a notification is drawn on
+        # the very screen that is about to be photographed. The hotkey is named
+        # here so stopping needs neither the menu nor a second popup.
+        self._notify(
+            "Recording",
+            f"Starting in {self._remaining}s — Ctrl+Alt+Q stops it",
+            timeout_ms=max(1000, (self.start_delay - 1) * 1000),
+        )
         self._countdown.start()
 
     def _tick(self) -> None:
@@ -454,8 +467,10 @@ class TrayApp:
             return
         self._recording = True
         self.tray.setIcon(self._icon(_RECORDING))
+        # No popup here. This one spent four seconds on top of the user's work
+        # and appeared in the first three screenshots of every recording. The
+        # red icon and the tooltip say the same thing without being in shot.
         self.tray.setToolTip("MultyCapture — recording")
-        self._notify("Recording started", "Capturing clicks and keystrokes.")
 
     def stop_recording(self) -> None:
         # cancel a pending countdown
@@ -482,7 +497,29 @@ class TrayApp:
         self.act_start.setEnabled(True)
         self.act_stop.setEnabled(False)
 
+    def _suspend_capture(self) -> None:
+        if self._recording and self._recorder is not None:
+            # The click that opened this menu was on the panel, not on us, so
+            # the recorder wrote it as the user's own. Take it back first.
+            self._recorder.discard_last_click()
+            self._recorder.suspend()
+
+    def _resume_capture(self) -> None:
+        if self._recording and self._recorder is not None:
+            self._recorder.resume()
+
     def _poll_state(self) -> None:
+        # A menu that closed without aboutToHide — or a suspend left behind by
+        # any other path — would silently record nothing for the rest of the
+        # session. resume() is idempotent, so re-asserting it here is free.
+        if (
+            self._recording
+            and self._recorder is not None
+            and self._recorder.is_suspended
+            and not self.menu.isVisible()
+        ):
+            self._recorder.resume()
+
         # detect a stop that came from the recorder's own hotkey
         if self._recording and self._recorder is not None and not self._recorder.is_running:
             count = self._recorder.event_count
@@ -636,6 +673,9 @@ class TrayApp:
     def _on_activated(self, reason) -> None:
         # left-click toggles start/stop for convenience
         if reason == QSystemTrayIcon.Trigger:
+            if self._recording and self._recorder is not None:
+                # The click that stopped the recording is not part of it.
+                self._recorder.discard_last_click()
             if self._recording or self._counting:
                 self.stop_recording()
             else:
@@ -647,20 +687,29 @@ class TrayApp:
         self.tray.hide()
         QApplication.instance().quit()
 
-    def _notify(self, title: str, msg: str, icon=QSystemTrayIcon.Information) -> None:
-        """Say something, without costing the icon.
+    def _notify(self, title: str, msg: str, icon=QSystemTrayIcon.Information,
+                timeout_ms: int = notify.DEFAULT_TIMEOUT_MS) -> None:
+        """Say something, without costing the icon or landing in a screenshot.
 
         The tooltip always carries it. The popup goes through the notification
         service directly on Linux: routing it through the tray icon there puts
         the item into NeedsAttention and the panel replaces our mark with
         ``dialog-information`` permanently. See :mod:`.notify`.
+
+        While a recording is live there is no popup at all. Whatever we draw on
+        the screen is drawn on the screen being photographed, and it belongs to
+        us rather than to the procedure being documented. This is a guard on
+        every message rather than on the one that caused it, because the next
+        one added would have been in shot too.
         """
         self.tray.setToolTip(f"{title} — {msg}")
 
-        if notify.send(title, msg):
+        if self._recording:
+            return
+        if notify.send(title, msg, timeout_ms):
             return
         if notify.uses_tray_message() and QSystemTrayIcon.supportsMessages():
-            self.tray.showMessage(title, msg, icon, 4000)
+            self.tray.showMessage(title, msg, icon, timeout_ms)
 
     # ------------------------------------------------------------------ #
     # icons (drawn per state — see .tray_icon)

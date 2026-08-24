@@ -89,6 +89,13 @@ in the lens, **red** while recording.
   stops**.
 - An empty recording produces no document. Opening an editor on a document with
   no steps in it is worse than doing nothing.
+- **MultyCapture does not record itself.** No notification pops while a
+  recording is live — the red icon and the tooltip say it instead, because a
+  popup is drawn on the very screen being photographed. Opening the tray menu
+  pauses capture until it closes, and clicks and keystrokes that land on
+  MultyCapture's own windows are ignored. The click on the tray icon itself —
+  the one that stops the recording — is taken back off the disk, screenshot and
+  all. However you stop, the last step in the document is your last real action.
 
 Keystrokes are consolidated: typing `ACME Ltd` is one step that says so, rather
 than eight. Shortcuts and special keys — Enter, Tab, Ctrl+S — stay separate,

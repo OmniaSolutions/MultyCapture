@@ -25,6 +25,7 @@ events.
 from __future__ import annotations
 
 import datetime
+import os
 import platform
 import threading
 import time
@@ -79,6 +80,13 @@ class Recorder:
         self._mouse_listener: Optional[mouse.Listener] = None
         self._kbd_listener: Optional[keyboard.Listener] = None
         self._mouse_ctrl = mouse.Controller()
+
+        # MultyCapture's own UI is never part of the procedure being recorded.
+        # The tray runs this recorder in-process, so our own pid identifies our
+        # windows exactly; _suspended covers the tray menu, which is a popup and
+        # may never become the active window at all.
+        self._own_pid = os.getpid()
+        self._suspended = False
 
         # pending-buffer state (guarded by _lock)
         self._pending_kind: Optional[str] = None   # None | "type" | "scroll"
@@ -190,6 +198,61 @@ class Recorder:
         return self._writer is not None and not self._stopping
 
     # ------------------------------------------------------------------ #
+    # suspension: stop capturing without ending the session
+    # ------------------------------------------------------------------ #
+    def suspend(self) -> None:
+        """Ignore input until :meth:`resume`.
+
+        The tray calls this while its menu is open. A menu is a popup rather
+        than a normal window — under X11 it need not become the active window —
+        so the pid test in ``_emit`` cannot be relied on to catch a click on it,
+        and "Stop recording" would otherwise be a step in the document, with a
+        screenshot of our own menu over the user's work.
+
+        Whatever was typed before the menu opened is flushed here, while the
+        user's application is still the active one, rather than being held until
+        the menu closes and attributed to the wrong window.
+        """
+        with self._lock:
+            if self._suspended:
+                return
+            self._flush_pending()
+            self._suspended = True
+
+    def resume(self) -> None:
+        """Capture again after :meth:`suspend`. Idempotent."""
+        with self._lock:
+            self._suspended = False
+
+    def discard_last_click(self, max_age_s: float = 3.0) -> bool:
+        """Unrecord the click that just operated MultyCapture.
+
+        The tray icon lives in the panel, and clicking a panel does not change
+        the active window: the click is attributed to whatever the user was
+        working in, and neither the pid test nor suspension can see it. It is
+        written before anything knows what it was for. So the tray asks for it
+        back the moment it learns -- when the icon is activated, or its menu is
+        about to open.
+
+        Only a click, and only a recent one: if the tray reacted to something
+        else, or the click was never recorded, the user's own last action must
+        not be the thing that disappears.
+        """
+        with self._lock:
+            if self._writer is None or self._stopping:
+                return False
+            event = self._writer.last_event
+            if event is None or event.type != EventType.CLICK:
+                return False
+            if (time.monotonic() - self._start_mono) - event.t > max_age_s:
+                return False
+            return self._writer.discard_last_event() is not None
+
+    @property
+    def is_suspended(self) -> bool:
+        return self._suspended
+
+    # ------------------------------------------------------------------ #
     # mouse callbacks
     # ------------------------------------------------------------------ #
     def _on_click(self, x: int, y: int, button, pressed: bool) -> None:
@@ -199,7 +262,7 @@ class Recorder:
         btn = _BUTTON_MAP.get(button, MouseButton.LEFT)
         action = MouseAction.DOWN if pressed else MouseAction.UP
         with self._lock:
-            if self._stopping:
+            if self._stopping or self._suspended:
                 return
             self._flush_pending()
             self._emit(
@@ -210,7 +273,7 @@ class Recorder:
 
     def _on_scroll(self, x: int, y: int, dx: int, dy: int) -> None:
         with self._lock:
-            if self._stopping:
+            if self._stopping or self._suspended:
                 return
             if self._pending_kind == "type":
                 self._flush_pending()
@@ -240,6 +303,9 @@ class Recorder:
             mod = self._modifier_name(key)
             if mod is not None:
                 self._mods.add(mod)
+                return      # tracked even while suspended, so combos stay right
+
+            if self._suspended:
                 return
 
             printable = self._printable_char(key)
@@ -321,8 +387,10 @@ class Recorder:
     # ------------------------------------------------------------------ #
     def _emit(self, etype: EventType, detail, point: Point) -> None:
         assert self._writer is not None
-        seq = self._writer.next_seq()
         window = self.backend.get_active_window()
+        if self._is_own_window(window):
+            return          # before next_seq(): a dropped event burns no number
+        seq = self._writer.next_seq()
         monitor_idx = self._monitor_index_at(point)
         region = self._region_for(point, window, monitor_idx)
 
@@ -346,6 +414,16 @@ class Recorder:
             detail=detail,
         )
         self._writer.append_event(event)
+
+    def _is_own_window(self, window: Optional[WindowInfo]) -> bool:
+        """True if this window is MultyCapture's own.
+
+        Operating the tool is not part of the procedure being documented, and
+        the settings dialogs are the active window while they are in use. This
+        also keeps an API key typed into the AI-credentials dialog from being
+        photographed: the screenshot is taken in ``_emit``, after this test.
+        """
+        return window is not None and window.pid == self._own_pid
 
     # ------------------------------------------------------------------ #
     # geometry helpers

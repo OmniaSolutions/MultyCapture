@@ -111,6 +111,14 @@ moment it is recorded. This is crash-safe (a kill mid-session loses at most the
 in-flight event), streamable, and diff-friendly. Screenshots are referenced by
 relative path and never inlined.
 
+One exception to append-only: the **most recent** line may be taken back, along
+with its screenshot, and its sequence number released for the next event. This
+is how the click that operates MultyCapture's own tray leaves no trace — it is
+attributed to the user's application, because clicking a panel does not change
+the active window, so it cannot be recognised until the tray reacts a moment
+later. Only the last line, only before the next event is written, and always on
+a line boundary: a reader never sees a partial record.
+
 ## 6. session.json
 
 ```jsonc
