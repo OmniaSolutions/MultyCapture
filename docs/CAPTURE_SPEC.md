@@ -216,9 +216,20 @@ reported it at mouse-down, before the application reacted:
   "framework": "Win32",                 // UI framework, when the API says
   "pid": 3056,                          // may differ from window.pid (hosted UI)
   "rect": { "x": 10, "y": 10, "width": 80, "height": 24 },
-  "runtime_id": [42, 3056, 7]           // identity while the element exists; not a locator
+  "runtime_id": [42, 3056, 7],          // identity while the element exists; not a locator
+  "ancestors": [                        // parent first, up to the top-level window; no desktop
+    { "name": "Barra multifunzione", "automation_id": "Ribbon", "control_type": "Pane", "class_name": "" },
+    { "name": "Autodesk Inventor Professional 2025", "automation_id": "", "control_type": "Window", "class_name": "Afx:..." }
+  ],
+  "ancestors_complete": true            // false: the walk was cut short (time budget, error)
 }
 ```
+
+`ancestors` is read at the same moment as the element, in UIA's control
+view. A click often closes the window it lands in, and afterwards the chain
+can no longer be read. The walk stops starting calls after 150 ms; a chain cut
+short has `ancestors_complete: false`, as does an element written without
+the key. The ancestor values in the example are illustrative, not captured.
 
 `element` is `null` on every other event type, in documentation recordings,
 on platforms without a lookup (Linux, for now), and whenever the lookup failed

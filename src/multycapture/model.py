@@ -183,6 +183,36 @@ class MonitorInfo:
 
 
 @dataclass
+class AncestorInfo:
+    """One container of a clicked element, as the accessibility API names it.
+
+    Only what identifies it: a selector built from the chain of these finds
+    the element again after the window has moved, where a point would not.
+    """
+    name: str
+    automation_id: str
+    control_type: str
+    class_name: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "automation_id": self.automation_id,
+            "control_type": self.control_type,
+            "class_name": self.class_name,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "AncestorInfo":
+        return cls(
+            name=d.get("name", ""),
+            automation_id=d.get("automation_id", ""),
+            control_type=d.get("control_type", ""),
+            class_name=d.get("class_name", ""),
+        )
+
+
+@dataclass
 class ElementInfo:
     """The UI element under the pointer, as the accessibility API reports it.
 
@@ -194,6 +224,10 @@ class ElementInfo:
     "TreeItem", "Pane" on Windows). ``runtime_id`` identifies the element only
     while it exists; it is kept to tell two lookups of the same element apart
     from two different ones, not to find it again later.
+
+    ``ancestors`` runs from the parent up to the top-level window, without the
+    desktop. ``ancestors_complete`` is false when the walk was cut short (time
+    budget, an error), so a short chain is never mistaken for a shallow one.
     """
     source: str                    # which API answered: "uia"
     name: str
@@ -204,6 +238,8 @@ class ElementInfo:
     pid: int
     rect: Optional[Rect]
     runtime_id: list[int] = field(default_factory=list)
+    ancestors: list[AncestorInfo] = field(default_factory=list)
+    ancestors_complete: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -216,6 +252,8 @@ class ElementInfo:
             "pid": self.pid,
             "rect": self.rect.to_dict() if self.rect else None,
             "runtime_id": list(self.runtime_id),
+            "ancestors": [a.to_dict() for a in self.ancestors],
+            "ancestors_complete": self.ancestors_complete,
         }
 
     @classmethod
@@ -230,6 +268,8 @@ class ElementInfo:
             pid=d.get("pid", 0),
             rect=Rect.from_dict(d["rect"]) if d.get("rect") else None,
             runtime_id=list(d.get("runtime_id", [])),
+            ancestors=[AncestorInfo.from_dict(a) for a in d.get("ancestors", [])],
+            ancestors_complete=d.get("ancestors_complete", False),
         )
 
 

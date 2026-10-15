@@ -884,8 +884,30 @@ Three measured or documented facts set the details:
   exposed only its frame, and Qt applications and Thunderbird were not on the
   bus. Suspended until there is a Linux target that needs it.
 
-**Not covered yet.** The element's ancestors (needed for a selector that
-survives a moved window), double-click and drag, clipboard, the state expected
+**Ancestors, read in the hook as well.** A selector that survives a moved
+window needs the chain of containers above the element, and the plan was to
+walk it off the hook thread. Measured on the VM against a dialog in another
+process, that cannot work: from an element whose window has closed, the walk
+returns an empty chain without raising — so it would silently lose exactly the
+clicks that close a dialog (OK, Save, Cancel). Caching the ancestors with the
+element is not possible either: a cache request with `TreeScope_Ancestors`
+fails with E_INVALIDARG. So the walk runs in the hook, right after the element,
+one `GetParentElementBuildCache` per level in the control view, stopping at
+the desktop (not stored). It takes 3-9 ms on a plain dialog (the first walk in
+a process took 54 ms once, so the warm-up does one); on CAD interfaces this
+morning's grid measured 13 ms median and up to ~65 ms. A 150 ms budget stops
+it from starting further calls; a chain cut short is marked
+`ancestors_complete: false`.
+
+End to end on the VM, real hooks and an injected click on an OK button that
+destroys its dialog: the recorded element is "OK" with the dialog as its one
+ancestor. The whole click handler took 325-425 ms per click, of which
+`element_at` with the walk was 19-22 ms; the screen grab (62-98 ms) and the PNG
+save (241-334 ms) take the rest, and they take the same in a documentation
+recording (301-501 ms). That cost was already inside the hook before this
+change.
+
+**Not covered yet.** Double-click and drag, clipboard, the state expected
 after each step, any user interface for choosing the mode, and the replay
-engine. SolidWorks' CommandManager buttons and its graphics area expose no
+engine. The walk has not been timed end to end on a CAD. SolidWorks' CommandManager buttons and its graphics area expose no
 element of their own, so OCR or image matching stays necessary there.

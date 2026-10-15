@@ -7,8 +7,13 @@ documented rather than assumed:
   the hook procedure itself, and Windows silently removes a hook that takes
   longer than ``LowLevelHooksTimeout`` (at most one second). So the lookup is
   a single cross-process call, ``ElementFromPointBuildCache``, that brings back
-  every property at once; walking up to the element's ancestors (13-65 ms on
-  CAD interfaces) is not done here.
+  every property at once.
+- **The ancestors are read in the hook too, under a budget.** After the click
+  the application may close the very dialog the element sat in, and a walk from
+  it then returns nothing, without an error (measured). UIA cannot cache
+  ancestors with the element (``TreeScope_Ancestors`` is rejected with
+  E_INVALIDARG), so it is one call per level: 3-9 ms on a plain dialog, 13 ms
+  median and up to ~65 ms on CAD interfaces. :data:`ANCESTOR_BUDGET_S` caps it.
 - **Set-up is expensive and per-process.** Importing comtypes and generating
   the UIAutomationClient module took about one second on the test VM; the
   first client created in a process took another ~70 ms before its first
@@ -25,14 +30,19 @@ own client, created on its first lookup.
 from __future__ import annotations
 
 import threading
-from typing import Optional
+import time
+from typing import Callable, Optional, TypeVar
 
-from ..model import ElementInfo, Rect
+from ..model import AncestorInfo, ElementInfo, Rect
 
 # Every lookup measured on Inventor and SolidWorks finished within 33 ms. A
 # quarter of a second leaves room for a slow provider while staying well inside
 # the hook timeout when an application stops answering.
 TIMEOUT_MS = 250
+
+# The walk stops starting new calls after this long; one already running can
+# still take TIMEOUT_MS, so the worst case stays well under the hook's second.
+ANCESTOR_BUDGET_S = 0.150
 
 # UIA property ids, fetched together in one round trip.
 _RUNTIME_ID = 30000
@@ -47,6 +57,36 @@ _PROPERTIES = (
     _RUNTIME_ID, _BOUNDING_RECTANGLE, _PROCESS_ID, _CONTROL_TYPE,
     _NAME, _AUTOMATION_ID, _CLASS_NAME, _FRAMEWORK_ID,
 )
+
+
+T = TypeVar("T")
+
+
+def walk_ancestors(
+    element: T,
+    parent_of: Callable[[T], Optional[T]],
+    is_root: Callable[[T], bool],
+    describe: Callable[[T], AncestorInfo],
+    budget_s: float = ANCESTOR_BUDGET_S,
+    clock: Callable[[], float] = time.perf_counter,
+) -> tuple[list[AncestorInfo], bool]:
+    """The chain of containers above ``element``, and whether it is complete.
+
+    Stops at the root (not included) or at ``None``: complete. Stops when the
+    budget runs out or a call fails: what was read so far, incomplete.
+    """
+    deadline = clock() + budget_s
+    chain: list[AncestorInfo] = []
+    while True:
+        if clock() > deadline:
+            return chain, False
+        try:
+            element = parent_of(element)
+            if element is None or is_root(element):
+                return chain, True
+            chain.append(describe(element))
+        except Exception:
+            return chain, False
 
 
 class UiaLookup:
@@ -84,8 +124,9 @@ class UiaLookup:
             }
             self._module = uia_module
 
-        # The first client in a process is the slow one; make it here, on a
-        # thread of its own, rather than on the hook thread at the first click.
+        # The first client in a process is the slow one, and so is the first
+        # walk; make both here, on a thread of its own, rather than on the hook
+        # thread at the first click.
         warm = threading.Thread(target=self.element_at, args=(0, 0), daemon=True)
         warm.start()
         warm.join(timeout=5.0)
@@ -94,13 +135,21 @@ class UiaLookup:
         if self._module is None:
             return None     # never pay the set-up inside the hook
         try:
-            uia, request = self._client()
+            uia, request, walker, root_id = self._client()
             element = uia.ElementFromPointBuildCache(
                 self._module.tagPOINT(int(x), int(y)), request
             )
-            return self._describe(element)
+            info = self._describe(element)
         except Exception:
             return None
+        if info is not None:
+            info.ancestors, info.ancestors_complete = walk_ancestors(
+                element,
+                parent_of=lambda e: walker.GetParentElementBuildCache(e, request),
+                is_root=lambda e: _runtime_id(e) == root_id,
+                describe=self._describe_ancestor,
+            )
+        return info
 
     # ------------------------------------------------------------------ #
     def _client(self):
@@ -122,7 +171,13 @@ class UiaLookup:
         request = uia.CreateCacheRequest()
         for prop in _PROPERTIES:
             request.AddProperty(prop)
-        self._local.client = (uia, request)
+        # The control view: what a user sees as controls, without the purely
+        # structural elements, and what a replay would search.
+        walker = uia.ControlViewWalker
+        # The desktop ends every walk; compared by runtime id, which is cached,
+        # so recognising it costs no round trip.
+        root_id = _runtime_id(uia.GetRootElementBuildCache(request))
+        self._local.client = (uia, request, walker, root_id)
         return self._local.client
 
     def _describe(self, element) -> Optional[ElementInfo]:
@@ -130,16 +185,30 @@ class UiaLookup:
             return None
         r = element.CachedBoundingRectangle
         rect = Rect(r.left, r.top, r.right - r.left, r.bottom - r.top)
-        runtime_id = element.GetCachedPropertyValue(_RUNTIME_ID) or ()
-        control_type = element.CachedControlType
         return ElementInfo(
             source="uia",
             name=element.CachedName or "",
             automation_id=element.CachedAutomationId or "",
-            control_type=self._control_types.get(control_type, str(control_type)),
+            control_type=self._control_type(element),
             class_name=element.CachedClassName or "",
             framework=element.CachedFrameworkId or "",
             pid=int(element.CachedProcessId or 0),
             rect=rect,
-            runtime_id=[int(v) for v in runtime_id],
+            runtime_id=_runtime_id(element),
         )
+
+    def _describe_ancestor(self, element) -> AncestorInfo:
+        return AncestorInfo(
+            name=element.CachedName or "",
+            automation_id=element.CachedAutomationId or "",
+            control_type=self._control_type(element),
+            class_name=element.CachedClassName or "",
+        )
+
+    def _control_type(self, element) -> str:
+        control_type = element.CachedControlType
+        return self._control_types.get(control_type, str(control_type))
+
+
+def _runtime_id(element) -> list[int]:
+    return [int(v) for v in (element.GetCachedPropertyValue(_RUNTIME_ID) or ())]

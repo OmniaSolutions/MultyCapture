@@ -64,7 +64,7 @@ class PlatformBackend(abc.ABC):
         """
 
     def element_at(self, x: int, y: int) -> Optional[ElementInfo]:
-        """The UI element at screen point (x, y), or ``None``.
+        """The UI element at screen point (x, y), with its ancestors, or ``None``.
 
         Called from the input hook, while the click is held back from the
         application, so it must be fast and must never raise: ``None`` means
