@@ -23,6 +23,8 @@ dependencies = [
     "PySide6-Essentials>=6.6",
     "python-xlib>=0.33 ; sys_platform == 'linux'",
     "ewmh>=0.1.6 ; sys_platform == 'linux'",
+    # UI Automation, for test recordings: which control a click landed on.
+    "comtypes>=1.4 ; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

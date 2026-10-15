@@ -137,7 +137,8 @@ a line boundary: a reader never sees a partial record.
     "image_format": "png",
     "keyboard_mode": "consolidate",   // consolidate | every_key | shortcuts_only
     "typing_idle_flush_ms": 800,
-    "capture_on": "mouse_down"        // mouse_down | mouse_up
+    "capture_on": "mouse_down",       // mouse_down | mouse_up
+    "mode": "documentation"           // documentation | test  (absent before schema 0.2)
   },
   "ended_at": null,                    // filled on clean stop
   "event_count": 0                     // filled on clean stop
@@ -171,7 +172,9 @@ Common envelope for every event:
     "nx": 0.69, "ny": 0.63             // normalized 0..1 within window (resolution-independent)
   },
 
-  "detail": { /* type-specific, see below */ }
+  "detail": { /* type-specific, see below */ },
+
+  "element": null                       // test mode, clicks only; see 7.1
 }
 ```
 
@@ -196,6 +199,31 @@ Common envelope for every event:
 // modifiers: subset of ["ctrl","alt","shift","win"] (ordered as listed)
 // combo: normalized human-readable shortcut string
 ```
+
+### 7.1 element (schema 0.2, test recordings)
+
+In a recording made with `capture_config.mode = "test"`, every `click` event
+carries the UI element under the pointer, as the platform's accessibility API
+reported it at mouse-down, before the application reacted:
+
+```jsonc
+"element": {
+  "source": "uia",                      // which API answered (Windows: UI Automation)
+  "name": "Collegamenti",               // the control's accessible name; "" if it has none
+  "automation_id": "AppEditLinksCmd",   // the application's id for it; "" if none
+  "control_type": "Button",             // the API's own name for the kind of control
+  "class_name": "Button",
+  "framework": "Win32",                 // UI framework, when the API says
+  "pid": 3056,                          // may differ from window.pid (hosted UI)
+  "rect": { "x": 10, "y": 10, "width": 80, "height": 24 },
+  "runtime_id": [42, 3056, 7]           // identity while the element exists; not a locator
+}
+```
+
+`element` is `null` on every other event type, in documentation recordings,
+on platforms without a lookup (Linux, for now), and whenever the lookup failed
+or timed out — the click itself is always recorded. Fields are what the API
+said, unedited. A reader of schema 0.1 files sees no `element` key at all.
 
 ## 8. Invariants
 

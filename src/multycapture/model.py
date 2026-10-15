@@ -17,7 +17,9 @@ from enum import Enum
 from typing import Any, Optional
 
 
-SCHEMA_VERSION = "0.1"
+# 0.2: optional ``element`` on every event, and ``capture_config.mode``.
+# Both are additive; a 0.1 file reads back with them absent.
+SCHEMA_VERSION = "0.2"
 
 
 # --------------------------------------------------------------------------- #
@@ -52,6 +54,17 @@ class KeyboardMode(str, Enum):
     CONSOLIDATE = "consolidate"
     EVERY_KEY = "every_key"
     SHORTCUTS_ONLY = "shortcuts_only"
+
+
+class CaptureMode(str, Enum):
+    """What the recording is for.
+
+    ``documentation`` records what a written procedure needs. ``test`` also
+    records what a machine needs to repeat the session and check it: which
+    control each click landed on, read from the platform's accessibility API.
+    """
+    DOCUMENTATION = "documentation"
+    TEST = "test"
 
 
 # --------------------------------------------------------------------------- #
@@ -169,6 +182,57 @@ class MonitorInfo:
         )
 
 
+@dataclass
+class ElementInfo:
+    """The UI element under the pointer, as the accessibility API reports it.
+
+    Read at the moment of the click, before the application reacts, so it
+    names what was clicked rather than what replaced it. Every field is what
+    the API said, unedited: an empty ``name`` means the control has none.
+
+    ``control_type`` is the API's own name for the kind of control ("Button",
+    "TreeItem", "Pane" on Windows). ``runtime_id`` identifies the element only
+    while it exists; it is kept to tell two lookups of the same element apart
+    from two different ones, not to find it again later.
+    """
+    source: str                    # which API answered: "uia"
+    name: str
+    automation_id: str
+    control_type: str
+    class_name: str
+    framework: str                 # "Win32", "WPF", "Qt", ... when the API says
+    pid: int
+    rect: Optional[Rect]
+    runtime_id: list[int] = field(default_factory=list)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "source": self.source,
+            "name": self.name,
+            "automation_id": self.automation_id,
+            "control_type": self.control_type,
+            "class_name": self.class_name,
+            "framework": self.framework,
+            "pid": self.pid,
+            "rect": self.rect.to_dict() if self.rect else None,
+            "runtime_id": list(self.runtime_id),
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "ElementInfo":
+        return cls(
+            source=d.get("source", ""),
+            name=d.get("name", ""),
+            automation_id=d.get("automation_id", ""),
+            control_type=d.get("control_type", ""),
+            class_name=d.get("class_name", ""),
+            framework=d.get("framework", ""),
+            pid=d.get("pid", 0),
+            rect=Rect.from_dict(d["rect"]) if d.get("rect") else None,
+            runtime_id=list(d.get("runtime_id", [])),
+        )
+
+
 # --------------------------------------------------------------------------- #
 # Event-detail variants
 # --------------------------------------------------------------------------- #
@@ -267,6 +331,7 @@ class Event:
     window: Optional[WindowInfo]
     mouse_rel: Optional[RelativePoint]
     detail: Any                    # one of the *Detail dataclasses above
+    element: Optional[ElementInfo] = None   # test mode only; None if unread
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -280,6 +345,7 @@ class Event:
             "window": self.window.to_dict() if self.window else None,
             "mouse_rel": self.mouse_rel.to_dict() if self.mouse_rel else None,
             "detail": self.detail.to_dict(),
+            "element": self.element.to_dict() if self.element else None,
         }
 
     @classmethod
@@ -296,6 +362,7 @@ class Event:
             window=WindowInfo.from_dict(d["window"]) if d.get("window") else None,
             mouse_rel=RelativePoint.from_dict(d["mouse_rel"]) if d.get("mouse_rel") else None,
             detail=_DETAIL_PARSERS[etype](d["detail"]),
+            element=ElementInfo.from_dict(d["element"]) if d.get("element") else None,
         )
 
 
@@ -310,6 +377,7 @@ class CaptureConfig:
     keyboard_mode: KeyboardMode = KeyboardMode.CONSOLIDATE
     typing_idle_flush_ms: int = 800
     capture_on: MouseAction = MouseAction.DOWN
+    mode: CaptureMode = CaptureMode.DOCUMENTATION
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -318,6 +386,7 @@ class CaptureConfig:
             "keyboard_mode": self.keyboard_mode.value,
             "typing_idle_flush_ms": self.typing_idle_flush_ms,
             "capture_on": self.capture_on.value,
+            "mode": self.mode.value,
         }
 
     @classmethod
@@ -328,6 +397,7 @@ class CaptureConfig:
             keyboard_mode=KeyboardMode(d.get("keyboard_mode", "consolidate")),
             typing_idle_flush_ms=d.get("typing_idle_flush_ms", 800),
             capture_on=MouseAction(d.get("capture_on", "down")),
+            mode=CaptureMode(d.get("mode", "documentation")),
         )
 
 

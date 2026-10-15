@@ -35,9 +35,9 @@ from pynput import mouse, keyboard
 
 from .. import __version__, paths
 from ..model import (
-    CaptureConfig, ClickDetail, Event, EventType, KeyboardMode, KeyDetail,
-    MonitorInfo, MouseAction, MouseButton, Point, Rect, RelativePoint,
-    ScrollDetail, Session, ShotScope, TypeDetail, WindowInfo,
+    CaptureConfig, CaptureMode, ClickDetail, ElementInfo, Event, EventType,
+    KeyboardMode, KeyDetail, MonitorInfo, MouseAction, MouseButton, Point, Rect,
+    RelativePoint, ScrollDetail, Session, ShotScope, TypeDetail, WindowInfo,
 )
 from ..platform import PlatformBackend, get_backend
 from .grabber import MssGrabber, ScreenGrabber
@@ -109,6 +109,10 @@ class Recorder:
     # ------------------------------------------------------------------ #
     def start(self) -> SessionWriter:
         self.backend.set_high_dpi_awareness()
+        if self.config.mode == CaptureMode.TEST:
+            # About a second on Windows, paid here rather than inside the input
+            # hook at the first click (see platform.windows_uia).
+            self.backend.prepare_element_lookup()
         self._monitors = self.backend.enumerate_monitors()
         self._start_mono = time.monotonic()
 
@@ -264,12 +268,26 @@ class Recorder:
         with self._lock:
             if self._stopping or self._suspended:
                 return
+            # First, while the click is still held back from the application:
+            # flushing pending typing takes a screenshot, and the element must
+            # be the one the user clicked, not whatever replaced it.
+            element = self._element_at(int(x), int(y))
             self._flush_pending()
             self._emit(
                 EventType.CLICK,
                 ClickDetail(btn, action, 1),
                 Point(int(x), int(y)),
+                element=element,
             )
+
+    def _element_at(self, x: int, y: int) -> Optional[ElementInfo]:
+        """The clicked element, in a test recording; ``None`` otherwise."""
+        if self.config.mode != CaptureMode.TEST:
+            return None
+        try:
+            return self.backend.element_at(x, y)
+        except Exception:
+            return None     # a click without its element is still a click
 
     def _on_scroll(self, x: int, y: int, dx: int, dy: int) -> None:
         with self._lock:
@@ -385,7 +403,13 @@ class Recorder:
     # ------------------------------------------------------------------ #
     # emit one event (screenshot + context + write). Caller holds the lock.
     # ------------------------------------------------------------------ #
-    def _emit(self, etype: EventType, detail, point: Point) -> None:
+    def _emit(
+        self,
+        etype: EventType,
+        detail,
+        point: Point,
+        element: Optional[ElementInfo] = None,
+    ) -> None:
         assert self._writer is not None
         window = self.backend.get_active_window()
         if self._is_own_window(window):
@@ -412,6 +436,7 @@ class Recorder:
             window=window,
             mouse_rel=self._relative(point, window),
             detail=detail,
+            element=element,
         )
         self._writer.append_event(event)
 

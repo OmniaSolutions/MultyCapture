@@ -14,5 +14,8 @@ PySide6-Essentials>=6.6  # system-tray control app (Qt)
 python-xlib>=0.33 ; sys_platform == "linux"
 ewmh>=0.1.6        ; sys_platform == "linux"
 
+# --- Windows only: UI Automation for test recordings (the clicked control) ---
+comtypes>=1.4      ; sys_platform == "win32"
+
 # Note: the Windows active-window + DPI backend uses pure ctypes (stdlib),
 # so no pywin32 dependency is required on Windows.

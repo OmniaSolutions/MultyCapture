@@ -829,3 +829,63 @@ truncate away someone else's events.
   never recorded, but taking away the obvious way to stop is a worse tool.
 - *Filter it when the document is generated.* The event and the screenshot would
   still be in the capture, and the capture is what a later re-render reads.
+
+
+---
+
+## 2026-10-15 — Test recordings ask UI Automation for the clicked control, through comtypes
+
+**Decision.** A new capture mode, `test`, stores on every click the element the
+accessibility API finds under the pointer (`Event.element`). On Windows it is
+one `IUIAutomation::ElementFromPointBuildCache` call through `comtypes`, made
+inside the input hook before the screenshot, with UIA's timeouts lowered to
+250 ms. `PlatformBackend.element_at` returns `None` on Linux for now.
+
+**Rationale.** The aim is a recording a machine can replay and check, and the
+documentation output could not support it: OCR names a control by its pixels
+("Fron; Plane" for "Front Plane") and nothing at all where there is no text.
+Measured on a VM with Inventor 2025 and SolidWorks 2025 open, sampling a
+336-point grid twice: a lookup takes 3.3 ms median with the cache request,
+about 4.5 ms without it; OCR of a label took about 95 ms (entry of 2026-08-12).
+Inventor's ribbon buttons come back with stable ids (`AppEditLinksCmd`) and
+SolidWorks' feature tree with its item names (`Extrude2`).
+
+Three measured or documented facts set the details:
+
+- pynput 1.8.2 calls `on_click` from inside the low-level hook procedure
+  (read in its source), and Windows silently removes a low-level hook that
+  overruns `LowLevelHooksTimeout`, at most one second (Microsoft's
+  `LowLevelMouseProc` documentation). Hence one round trip, and no ancestor
+  walk in the hook: walking up to the window took 13 ms median and up to 65 ms.
+- Importing comtypes and generating the UIA module took about one second; the
+  first client in a process another ~70 ms before its first answer, later ones
+  ~6 ms. `Recorder.start` therefore prepares and warms the lookup, and each
+  thread creates its own client, since COM objects belong to their thread.
+- UIA waits 2 s to connect and 20 s for an answer by default — long enough for
+  a hung application to get the hook removed. Against a window that blocks on
+  `WM_GETOBJECT` (`tests/_hung_window.py`), the lookup took 18 s with the
+  default timeouts and 243 ms, returning `None`, with them at 250 ms. A Win32
+  button whose thread merely sleeps does not test this: Windows reads its text
+  without asking the thread, and the lookup answered in 5 ms.
+
+**Alternatives rejected.**
+
+- *pywinauto.* Found the identical element at 672 of 672 points and was no
+  faster (4.5 ms); it adds pywin32, which the Windows backend avoids by using
+  ctypes. Worth reconsidering for the replay side, where finding elements again
+  is the job.
+- *uiautomation (yinkaisheng).* Same answers, same speed, Windows-only, and a
+  10,000-line module for one call.
+- *A cross-platform library.* None could answer "what is under this point" on
+  every platform: xa11y has no hit test, pyautoassist's recorder hit-tests on
+  Windows only, terminator supports Windows only.
+- *AT-SPI on Linux, now.* Measured on XFCE: fast (2–6 ms), but GTK3's
+  `get_accessible_at_point` stops at notebook containers and SWT panels, Chrome
+  exposed only its frame, and Qt applications and Thunderbird were not on the
+  bus. Suspended until there is a Linux target that needs it.
+
+**Not covered yet.** The element's ancestors (needed for a selector that
+survives a moved window), double-click and drag, clipboard, the state expected
+after each step, any user interface for choosing the mode, and the replay
+engine. SolidWorks' CommandManager buttons and its graphics area expose no
+element of their own, so OCR or image matching stays necessary there.
