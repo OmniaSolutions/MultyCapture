@@ -1,6 +1,6 @@
 # MultyCapture — User Guide
 
-Applies to version 0.2.0.
+Applies to version 2026.1.1.
 
 MultyCapture watches you do something once and writes down how you did it. It
 records every click and keystroke with a screenshot and the name of the window
@@ -33,7 +33,7 @@ to your text if you switch the AI on.
 **Debian / Ubuntu**
 
 ```bash
-sudo dpkg -i multycapture_0.2.0_amd64.deb
+sudo dpkg -i multycapture_2026.1.1_amd64.deb
 sudo apt-get -f install      # only if dpkg reports missing dependencies
 ```
 
