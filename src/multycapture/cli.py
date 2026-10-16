@@ -2,7 +2,8 @@
 
 Usage:
     mc record [--out DIR] [--scope monitor|window|virtual_desktop]
-              [--keyboard consolidate|every_key|shortcuts_only] [--stop COMBO]
+              [--keyboard consolidate|every_key|shortcuts_only]
+              [--mode documentation|test] [--stop COMBO]
 
 ``mc record`` starts a global capture session and writes a session folder under
 ``--out`` (default: the per-user captures directory, see :mod:`.paths`). Stop it
@@ -15,7 +16,7 @@ import argparse
 import sys
 
 from . import paths
-from .model import CaptureConfig, KeyboardMode, ShotScope
+from .model import CaptureConfig, CaptureMode, KeyboardMode, ShotScope
 from .platform import PlatformError
 
 
@@ -25,6 +26,7 @@ def _cmd_record(args: argparse.Namespace) -> int:
     config = CaptureConfig(
         shot_scope=ShotScope(args.scope),
         keyboard_mode=KeyboardMode(args.keyboard),
+        mode=CaptureMode(args.mode),
     )
     try:
         rec = Recorder(root=args.out, config=config, stop_combo=args.stop)
@@ -34,7 +36,7 @@ def _cmd_record(args: argparse.Namespace) -> int:
         return 2
 
     print(f"Recording -> {writer.dir}")
-    print(f"Scope: {args.scope} | keyboard: {args.keyboard}")
+    print(f"Scope: {args.scope} | keyboard: {args.keyboard} | mode: {args.mode}")
     print(f"Stop with {args.stop.upper()} or Ctrl+C.")
     try:
         rec.wait()
@@ -116,6 +118,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--keyboard", default="consolidate",
         choices=[k.value for k in KeyboardMode],
         help="keyboard recording mode (default: consolidate)",
+    )
+    rec.add_argument(
+        "--mode", default="documentation",
+        choices=[m.value for m in CaptureMode],
+        help="what the recording is for; test also names each clicked control (default: documentation)",
     )
     rec.add_argument("--stop", default="ctrl+alt+q", help="stop hotkey combo (default: ctrl+alt+q)")
     rec.set_defaults(func=_cmd_record)

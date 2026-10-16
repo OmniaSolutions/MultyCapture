@@ -1,7 +1,8 @@
 """PySide6 system-tray control for MultyCapture.
 
 A tray icon drives recording: Start (after a configurable countdown), Stop, choose
-the start delay, generate a .docx, and quit. The icon colour reflects state — idle
+the start delay and what the recording is for (documentation or test), generate
+a .docx, and quit. The icon colour reflects state — idle
 (blue), counting down (amber, with the seconds remaining drawn on it), and
 recording (red) — the application's camera mark, tinted; see .tray_icon.
 
@@ -42,6 +43,7 @@ from .. import ai, logs, paths, templates
 from ..ai import credentials, providers
 from ..ai import rewrite as ai_rewrite
 from ..capture import Recorder, SessionReader
+from ..model import CaptureConfig, CaptureMode
 from . import ai_dialog, notify, tray_icon
 from .template_dialog import ask as ask_template
 
@@ -58,6 +60,9 @@ _DEFAULT_DELAY = 5
 
 # Build and open a document as soon as a recording stops, unless switched off.
 _DEFAULT_AUTO_DOC = True
+
+# Recording modes offered in the menu, stored under "capture_mode".
+_MODE_LABELS = {CaptureMode.DOCUMENTATION: "Documentation", CaptureMode.TEST: "Test"}
 
 # Template selection modes, stored under "template_mode".
 _ASK = "ask"      # put the question to the user each time (the default)
@@ -77,6 +82,12 @@ class TrayApp:
         self.settings = QSettings("MultyCapture", "MultyCapture")
         self.start_delay = int(self.settings.value("start_delay", _DEFAULT_DELAY))
         self.auto_doc = self.settings.value("auto_doc", _DEFAULT_AUTO_DOC, type=bool)
+        # What a recording is for; a test recording also names the clicked
+        # control. An unknown stored value (a later version's mode) falls back.
+        try:
+            self.capture_mode = CaptureMode(self.settings.value("capture_mode", CaptureMode.DOCUMENTATION.value))
+        except ValueError:
+            self.capture_mode = CaptureMode.DOCUMENTATION
         # Which .docx to build on. "ask" (the default) means put the question to
         # the user every time; the other two answer it in advance.
         self.template_mode = self.settings.value("template_mode", _ASK) or _ASK
@@ -159,6 +170,20 @@ class TrayApp:
         self.delay_menu.addAction(self.act_custom_delay)
         self._refresh_delay_checks()
 
+        # Fixed for the whole session (it is written into session.json), so
+        # the submenu is disabled from Start until the recording is over.
+        self.mode_menu = self.menu.addMenu("Recording mode")
+        self._mode_group = QActionGroup(self.menu)
+        self._mode_group.setExclusive(True)
+        self._mode_actions: dict[CaptureMode, QAction] = {}
+        for mode, label in _MODE_LABELS.items():
+            act = QAction(label, self.menu, checkable=True)
+            act.triggered.connect(lambda _=False, m=mode: self.set_capture_mode(m))
+            self._mode_group.addAction(act)
+            self.mode_menu.addAction(act)
+            self._mode_actions[mode] = act
+        self._refresh_mode_checks()
+
         self.menu.addSeparator()
 
         self.act_doc = QAction("Generate .docx…", self.menu)
@@ -235,6 +260,16 @@ class TrayApp:
         )
         if ok:
             self.set_delay(value)
+
+    def _refresh_mode_checks(self) -> None:
+        for mode, act in self._mode_actions.items():
+            act.setChecked(mode == self.capture_mode)
+        self.mode_menu.setTitle(f"Recording mode ({_MODE_LABELS[self.capture_mode]})")
+
+    def set_capture_mode(self, mode: CaptureMode) -> None:
+        self.capture_mode = CaptureMode(mode)
+        self.settings.setValue("capture_mode", self.capture_mode.value)
+        self._refresh_mode_checks()
 
     def set_auto_doc(self, on: bool) -> None:
         self.auto_doc = bool(on)
@@ -430,6 +465,7 @@ class TrayApp:
             return
         self.act_start.setEnabled(False)
         self.act_stop.setEnabled(True)
+        self.mode_menu.setEnabled(False)
         if self.start_delay <= 0:
             self._begin()
             return
@@ -457,7 +493,7 @@ class TrayApp:
 
     def _begin(self) -> None:
         try:
-            self._recorder = Recorder(root=self.root)
+            self._recorder = Recorder(root=self.root, config=CaptureConfig(mode=self.capture_mode))
             self._recorder.start()
         except Exception as exc:  # platform error, etc.
             self._recording = False
@@ -496,6 +532,7 @@ class TrayApp:
         self.tray.setToolTip("MultyCapture — idle")
         self.act_start.setEnabled(True)
         self.act_stop.setEnabled(False)
+        self.mode_menu.setEnabled(True)
 
     def _suspend_capture(self) -> None:
         if self._recording and self._recorder is not None:

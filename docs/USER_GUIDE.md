@@ -84,6 +84,12 @@ in the lens, **red** while recording.
   (5 seconds by default) so you can get to the right window first. Change it
   under **Start delay**; presets, or *Custom…*.
 - **Stop recording** — from the menu, or press **Ctrl+Alt+Q** from anywhere.
+- **Recording mode** — *Documentation* (the default) records what a written
+  procedure needs. *Test* also records which control each click landed on, as
+  the system's accessibility interface names it, for replaying the session
+  later; the document is generated the same way. Windows only for now: on
+  Linux a test recording stores no control. The mode cannot be changed while
+  a recording is counting down or running.
 - When a recording stops, the document is generated and opened in whatever your
   desktop uses for `.docx`. Turn that off with **Generate .docx when recording
   stops**.
@@ -339,6 +345,7 @@ mc doc --last               # build a document from the most recent recording
 | `--out DIR` | where recordings go (defaults to the captures folder above) |
 | `--scope monitor\|window\|virtual_desktop` | what each screenshot covers (default `monitor`) |
 | `--keyboard consolidate\|every_key\|shortcuts_only` | how keystrokes are recorded (default `consolidate`) |
+| `--mode documentation\|test` | what the recording is for; `test` also names each clicked control (default `documentation`) |
 | `--stop COMBO` | stop hotkey (default `ctrl+alt+q`) |
 
 `mc doc [SESSION]`:

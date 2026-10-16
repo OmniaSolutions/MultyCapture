@@ -958,3 +958,22 @@ incomplete rather than complete.
 **Not covered yet.** The grab itself stays in the hook (35-206 ms measured on
 the VM). The whole click — hooks, grab and element together — has not been run
 on the CAD VM, which has no pynput or mss installed.
+
+## 2026-10-16 — The recording mode is chosen in the tray
+
+**Decision.** A "Recording mode" submenu offers *Documentation* (the default)
+and *Test*; the choice is stored under `capture_mode` with the other tray
+settings and passed to the recorder, which writes it into `session.json`. The
+submenu is disabled from Start (countdown included) until the recording is over,
+because the mode holds for the whole session. `mc record --mode` does the same
+from the command line. An unknown stored value falls back to documentation.
+
+**Rationale.** The tray started every recording with the default
+configuration, so test recordings could only be made from the tests. A test
+recording still produces the document, as any other (covered by a test).
+
+**Linux.** The choice is offered there too, although `element_at` returns
+nothing on Linux yet: the AT-SPI lookup is the next step (limits measured
+2026-10-16: jeepney over D-Bus rather than gi, X11 for the window on top, a
+walk of our own instead of GTK's hit test, accessibility switched on before
+the application starts). Until then the user guide says so.
