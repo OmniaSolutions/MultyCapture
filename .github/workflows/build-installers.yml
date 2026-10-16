@@ -164,7 +164,11 @@ jobs:
         # keep this job green if the package ever fell out of the install above.
         env:
           MULTYCAPTURE_REQUIRE_OCR: "1"
-        run: xvfb-run -a python -m pytest
+        # -noreset: Xvfb otherwise resets whenever its last client leaves, and a
+        # test connecting at that moment is refused (Xlib ConnectionClosedError);
+        # under load it broke 9 of 10 local runs, -noreset passed 10 of 10.
+        # -s replaces xvfb-run's default arguments, so the screen is repeated.
+        run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" python -m pytest
 
       - name: Freeze with PyInstaller
         run: pyinstaller --noconfirm packaging/multycapture.spec
@@ -173,7 +177,7 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen   # Qt needs no real display
         # xvfb provides a DISPLAY so pynput's X11 backend can import.
-        run: xvfb-run -a ./dist/MultyCapture/MultyCapture selftest
+        run: xvfb-run -a -s "-screen 0 1280x1024x24 -noreset" ./dist/MultyCapture/MultyCapture selftest
 
       - name: Derive version
         id: ver
