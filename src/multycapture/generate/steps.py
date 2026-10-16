@@ -65,6 +65,21 @@ def pretty_combo(combo: str) -> str:
     return "+".join(_pretty_key(p) for p in combo.split("+") if p)
 
 
+def click_verb(button: str, keys: list[str], count: int = 1) -> str:
+    """"Click", "Right-click", "Double-click", with any held keys in front.
+
+    "Ctrl+click", "Ctrl+Shift+right-click": the keys are part of the action,
+    so they read as one word with it, the way a shortcut does.
+    """
+    if button == "left" and count == 2:
+        verb = "Double-click"
+    else:
+        verb = _CLICK_VERB.get(button, "Click")
+    if not keys:
+        return verb
+    return f"{pretty_combo('+'.join(keys))}+{verb[0].lower()}{verb[1:]}"
+
+
 def scroll_direction(detail: "ScrollDetail") -> str:
     """Which way a scroll went: "up", "down", "left" or "right"."""
     dy, dx = detail.dy, detail.dx
@@ -87,7 +102,7 @@ def describe(event: Event, label: Optional[str] = None) -> str:
     target = f" “{label}”" if label else ""
 
     if event.type == EventType.CLICK:
-        verb = _CLICK_VERB.get(event.detail.button.value, "Click")
+        verb = click_verb(event.detail.button.value, event.detail.keys)
         return f"{verb}{target}{in_app}."
 
     if event.type == EventType.TYPE:
@@ -114,6 +129,13 @@ def pointer_marker(event: Event) -> Optional[str]:
     if event.type == EventType.SCROLL:
         return "scroll_" + scroll_direction(event.detail)
     return None
+
+
+def pointer_keys(event: Event) -> list[str]:
+    """The keys to draw beside the mouse glyph, as the sentence names them."""
+    if event.type == EventType.CLICK:
+        return [_pretty_key(k) for k in event.detail.keys]
+    return []
 
 
 def is_pointed(event: Event) -> bool:

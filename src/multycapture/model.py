@@ -18,8 +18,9 @@ from typing import Any, Callable, Optional
 
 
 # 0.2: optional ``element`` on every event, and ``capture_config.mode``.
-# Both are additive; a 0.1 file reads back with them absent.
-SCHEMA_VERSION = "0.2"
+# 0.3: ``keys`` on a click's detail.
+# All additive; an older file reads back with them absent.
+SCHEMA_VERSION = "0.3"
 
 
 # --------------------------------------------------------------------------- #
@@ -287,15 +288,24 @@ class ElementInfo:
 
 @dataclass
 class ClickDetail:
+    """A mouse button press (or release, with ``capture_on`` = up).
+
+    ``keys`` are the keys held down at that moment: modifiers first, in the
+    fixed order ctrl, alt, shift, win, then any other key in the order it went
+    down, named as ``KeyDetail.key`` names it. Empty for a plain click and in
+    files older than schema 0.3.
+    """
     button: MouseButton
     action: MouseAction
     click_count: int = 1
+    keys: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "button": self.button.value,
             "action": self.action.value,
             "click_count": self.click_count,
+            "keys": list(self.keys),
         }
 
     @classmethod
@@ -304,6 +314,7 @@ class ClickDetail:
             button=MouseButton(d["button"]),
             action=MouseAction(d["action"]),
             click_count=d.get("click_count", 1),
+            keys=list(d.get("keys", [])),
         )
 
 

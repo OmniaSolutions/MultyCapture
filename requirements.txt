@@ -4,7 +4,7 @@
 # --- shared, cross-platform ---
 mss>=9.0            # fast per-monitor screenshots (Windows, Linux/X11)
 pynput>=1.7         # global mouse/keyboard hooks (Windows, Linux/X11)
-Pillow>=10.0        # image processing: crop, annotate, thumbnails
+Pillow>=10.1        # image processing: crop, annotate, thumbnails (10.1: sized default font)
 python-docx>=1.1    # generate Word (.docx) documentation
 platformdirs>=4.0   # where captures, logs and documents belong on each OS
 pytesseract>=0.3    # OCR wrapper; the tesseract binary itself stays optional

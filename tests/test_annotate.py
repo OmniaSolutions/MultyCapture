@@ -170,3 +170,60 @@ def test_prepare_for_doc_ignores_a_marker_with_no_point():
         prepare_for_doc(base, point=None).getvalue()
         == prepare_for_doc(base, point=None, marker="right").getvalue()
     )
+
+
+# --------------------------------------------------------------------------- #
+# keys held during a click
+# --------------------------------------------------------------------------- #
+
+def _keyed_click(keys: list[str], button: MouseButton = MouseButton.LEFT) -> Event:
+    return _event(EventType.CLICK, ClickDetail(button, MouseAction.DOWN, 1, keys))
+
+
+def test_the_held_keys_are_named_as_the_sentence_names_them():
+    assert steps.pointer_keys(_keyed_click(["ctrl", "shift"])) == ["Ctrl", "Shift"]
+    assert steps.pointer_keys(_keyed_click(["b"])) == ["B"]
+    assert steps.pointer_keys(_click(MouseButton.LEFT)) == []
+    assert steps.pointer_keys(_scroll(0, -1)) == []
+
+
+def test_key_caps_are_drawn_beside_the_mouse():
+    base = _canvas()
+    mouse = highlight_point(base, 200, 160, "left")
+    with_keys = highlight_point(base, 200, 160, "left", ["Ctrl"])
+
+    box = _diff_box(mouse, with_keys)
+    assert box is not None, "asking for key caps drew nothing"
+    ring_radius = max(18, min(base.size) // 30)
+    assert box[3] > 160 + ring_radius, "the caps are not under the mouse"
+
+
+def test_different_keys_draw_different_caps():
+    base = _canvas()
+    ctrl = highlight_point(base, 200, 160, "left", ["Ctrl"])
+    shift = highlight_point(base, 200, 160, "left", ["Shift"])
+    assert _diff_box(ctrl, shift) is not None
+
+
+@pytest.mark.parametrize("point", [(5, 5), (395, 315), (5, 315), (395, 5)])
+def test_key_caps_stay_inside_the_image_in_any_corner(point):
+    base = _canvas()
+    marked = highlight_point(base, point[0], point[1], "left", ["Ctrl", "Shift"])
+    assert marked.size == base.size
+    box = _diff_box(highlight_point(base, point[0], point[1], "left"), marked)
+    assert box is not None, "the caps were dropped although they fit"
+
+
+def test_an_image_too_narrow_for_the_caps_keeps_the_mouse():
+    base = _canvas(90, 200)
+    mouse = highlight_point(base, 10, 10, "left")
+    keyed = highlight_point(base, 10, 10, "left", ["Ctrl", "Shift", "Alt"])
+    assert _diff_box(base, keyed) is not None
+    assert _diff_box(mouse, keyed) is None
+
+
+def test_prepare_for_doc_carries_the_keys_into_the_encoded_image():
+    base = _canvas(1000, 800)
+    plain = prepare_for_doc(base, point=(500, 400), marker="left").getvalue()
+    keyed = prepare_for_doc(base, point=(500, 400), marker="left", keys=["Ctrl"]).getvalue()
+    assert plain != keyed

@@ -233,6 +233,7 @@ def test_the_element_is_read_before_anything_is_photographed(tmp_path):
     """
     rec = _recorder(tmp_path, CaptureMode.TEST, _Backend())
     rec._on_press(keyboard.KeyCode.from_char("a"))     # pending typing
+    rec._on_release(keyboard.KeyCode.from_char("a"))   # a key still down belongs to the click
     _click(rec)
     first_lookup = rec.backend.calls.index("element_at(30,20)")
     first_grab = rec.backend.calls.index("grab")

@@ -163,3 +163,85 @@ def test_every_key_mode_records_plain_letters_too(tmp_path):
         assert events[0].detail.combo == "x"
     finally:
         rec._writer.close()
+
+
+# --------------------------------------------------------------------------- #
+# keys held at a click
+# --------------------------------------------------------------------------- #
+
+def _click(rec):
+    from pynput import mouse
+    rec._on_click(100, 100, mouse.Button.left, True)
+
+
+def test_a_plain_click_holds_no_keys(recorder):
+    _click(recorder)
+    events = _events(recorder)
+    assert [e.type for e in events] == [EventType.CLICK]
+    assert events[0].detail.keys == []
+
+
+def test_a_modifier_held_at_the_click_is_recorded_on_it(recorder):
+    recorder._on_press(keyboard.Key.shift)
+    recorder._on_press(keyboard.Key.ctrl_l)
+    _click(recorder)
+    assert _events(recorder)[0].detail.keys == ["ctrl", "shift"]
+
+
+def test_a_released_modifier_is_not(recorder):
+    recorder._on_press(keyboard.Key.ctrl)
+    recorder._on_release(keyboard.Key.ctrl)
+    _click(recorder)
+    assert _events(recorder)[0].detail.keys == []
+
+
+def test_a_letter_held_at_the_click_belongs_to_the_click(recorder):
+    """Autorepeat: many presses, one release. The letter is there once, and
+    the text it typed before the click is not a step of its own."""
+    for ch in "ok":
+        recorder._on_press(_Char(ch))
+        recorder._on_release(_Char(ch))
+    for _ in range(5):
+        recorder._on_press(_Char("b"))
+    _click(recorder)
+    events = _events(recorder)
+
+    assert [e.type for e in events] == [EventType.TYPE, EventType.CLICK]
+    assert events[0].detail.text == "ok"
+    assert events[1].detail.keys == ["b"]
+
+
+def test_only_a_held_letter_leaves_no_type_step(recorder):
+    recorder._on_press(_Char("b"))
+    _click(recorder)
+    events = _events(recorder)
+    assert [e.type for e in events] == [EventType.CLICK]
+    assert events[0].detail.keys == ["b"]
+
+
+def test_a_tapped_letter_stays_typed(recorder):
+    """The 3D viewer's b: pressed and released before the click."""
+    recorder._on_press(_Char("b"))
+    recorder._on_release(_Char("b"))
+    _click(recorder)
+    events = _events(recorder)
+    assert [e.type for e in events] == [EventType.TYPE, EventType.CLICK]
+    assert events[0].detail.text == "b"
+    assert events[1].detail.keys == []
+
+
+def test_shift_does_not_leave_a_letter_stuck(recorder):
+    """"B" goes down with Shift, "b" comes up after Shift: the same key."""
+    recorder._on_press(keyboard.Key.shift)
+    recorder._on_press(_Char("B"))
+    recorder._on_release(keyboard.Key.shift)
+    recorder._on_release(_Char("b"))
+    _click(recorder)
+    assert _events(recorder)[-1].detail.keys == []
+
+
+def test_modifiers_come_before_other_keys(recorder):
+    recorder._on_press(_Char("b"))
+    recorder._on_press(keyboard.Key.alt)
+    _click(recorder)
+    assert _events(recorder)[-1].detail.keys == ["alt", "b"]

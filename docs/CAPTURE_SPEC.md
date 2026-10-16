@@ -184,10 +184,14 @@ Common envelope for every event:
 
 ```jsonc
 // click
-"detail": { "button": "left", "action": "down", "click_count": 1 }
+"detail": { "button": "left", "action": "down", "click_count": 1, "keys": ["ctrl"] }
 // button: left | right | middle
 // action: down | up
 // click_count: 1 (single) | 2 (double)
+// keys (schema 0.3): keys held down at the click. Modifiers first, always in the
+//   order ctrl, alt, shift, win; then any other key in the order it went down,
+//   named like key.key ("b", "space"). A key repeated by autorepeat appears once.
+//   [] for a plain click; absent in older files, read as [].
 
 // scroll
 "detail": { "dx": 0, "dy": -3 }        // wheel deltas; negative dy = scroll down

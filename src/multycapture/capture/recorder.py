@@ -102,6 +102,10 @@ class Recorder:
 
         # modifier state (guarded by _lock)
         self._mods: set[str] = set()
+        # other keys held down, canonical key -> name, in press order (guarded
+        # by _lock). Autorepeat sends more presses and one release, so a key
+        # held for a second is here once.
+        self._held: dict = {}
 
         # stop hotkey (built in start(); fed via pynput's canonical() machinery)
         self._hotkey: Optional[keyboard.HotKey] = None
@@ -283,13 +287,31 @@ class Recorder:
             # flushing pending typing takes a screenshot, and the element must
             # be the one the user clicked, not whatever replaced it.
             element = self._element_at(int(x), int(y))
+            keys = self._ordered_mods() + list(self._held.values())
+            self._unbuffer_held_keys()
             self._flush_pending()
             self._emit(
                 EventType.CLICK,
-                ClickDetail(btn, action, 1),
+                ClickDetail(btn, action, 1, keys),
                 Point(int(x), int(y)),
                 element=element,
             )
+
+    def _unbuffer_held_keys(self) -> None:
+        """Take a key still held at a click off the end of the pending text.
+
+        It belongs to the click ("B+click"), not to a "Type" step before it.
+        Autorepeat may have buffered it several times; all of them go.
+        """
+        if self._pending_kind != "type":
+            return
+        chars = {" " if name == "space" else name for name in self._held.values()}
+        text = self._pending_text
+        while text and text[-1].lower() in chars:
+            text.pop()
+        if not text:
+            self._pending_kind = None
+            self._cancel_idle_timer()
 
     def _element_at(self, x: int, y: int) -> Optional[ElementInfo]:
         """The clicked element, in a test recording; ``None`` otherwise."""
@@ -333,6 +355,7 @@ class Recorder:
             if mod is not None:
                 self._mods.add(mod)
                 return      # tracked even while suspended, so combos stay right
+            self._held.setdefault(self._canonical(key), self._key_name(key))
 
             if self._suspended:
                 return
@@ -373,6 +396,8 @@ class Recorder:
             mod = self._modifier_name(key)
             if mod is not None:
                 self._mods.discard(mod)
+            else:
+                self._held.pop(self._canonical(key), None)
 
     # ------------------------------------------------------------------ #
     # pending buffer
@@ -574,6 +599,20 @@ class Recorder:
                 return str(vk - 96)
             return f"vk_{vk}"
         return "unknown"
+
+    def _canonical(self, key):
+        """The same value for a key's press and its release.
+
+        A letter's char changes with Shift ("B" down, "b" up); pynput's
+        canonical() undoes that, and on Windows maps by scan code.
+        """
+        if self._kbd_listener is not None:
+            try:
+                key = self._kbd_listener.canonical(key)
+            except Exception:
+                pass
+        char = getattr(key, "char", None)
+        return ("char", char.lower()) if char else ("key", repr(key))
 
     def _ordered_mods(self) -> list[str]:
         order = ["ctrl", "alt", "shift", "win"]

@@ -977,3 +977,29 @@ nothing on Linux yet: the AT-SPI lookup is the next step (limits measured
 2026-10-16: jeepney over D-Bus rather than gi, X11 for the window on top, a
 walk of our own instead of GTK's hit test, accessibility switched on before
 the application starts). Until then the user guide says so.
+
+
+---
+
+## 2026-10-16 — A click records the keys held down with it
+
+**Decision.** `ClickDetail.keys` (schema 0.3) lists the keys down at the
+moment of the click: the modifiers the recorder already tracked, then any other
+key still held. The document says "Ctrl+click …" and draws the keys as caps
+under the mouse glyph; a run of clicks is merged only when the keys match too.
+A letter still held at the click belongs to the click: it is taken off the end
+of the pending text, so it is not also a "Type" step.
+
+**Rationale.** A Ctrl+click and a click do different things, and the step said
+"Click" for both. Measured on the user's desktop first (input probe, 2026-10-16):
+Ctrl and Shift arrive during clicks and drags with every button, and a held
+letter autorepeats as more presses with one release, so held keys are a set
+keyed by `Listener.canonical()`, not a count of presses. Ctrl+B with Ctrl
+released first reports `'b'` both ways on X11, and `'\x02'` then `'b'` on
+Windows, which `canonical()` maps to the same key — no key is left stuck.
+
+**Not covered.** A letter tapped just before a click (the WebGL viewer's `b`,
+which toggles a bounding box) stays a "Type “b”" step: the recorder cannot tell
+an application shortcut from text. Keys held at a release with `capture_on` =
+up are recorded the same way. Pillow's floor rises to 10.1 for
+`ImageFont.load_default(size=...)`, the font of the key caps.

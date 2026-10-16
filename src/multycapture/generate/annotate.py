@@ -3,6 +3,7 @@
 Uses the mouse position stored on each event to draw a highlight ring where the
 user clicked or scrolled, and beside it a small mouse glyph with the button that
 was used filled in — a ring alone cannot tell a left-click from a right-click.
+Keys held during a click are drawn as key caps under that glyph ([Ctrl] [B]).
 Then downscales and re-encodes so embedded images stay a sensible size in the
 output document.
 """
@@ -113,10 +114,73 @@ def _mouse_glyph(w: int, marker: str) -> "Image":
     return canvas
 
 
-def _place_glyph(overlay: "Image", x: int, y: int, r_outer: int, marker: str) -> None:
-    """Composite the glyph beside the ring, never over it and never off the image."""
+def _key_caps(keys: list[str], cap_height: int) -> "Image":
+    """A row of key caps, one per label, on a transparent canvas."""
+    from PIL import Image, ImageDraw, ImageFont
+
+    font = ImageFont.load_default(size=max(8, round(cap_height * 0.55)))
+    line = max(1, round(cap_height / 14))
+    pad_x = round(cap_height * 0.3)
+    gap = round(cap_height * 0.2)
+    shadow = line + 1
+
+    probe = ImageDraw.Draw(Image.new("RGBA", (1, 1)))
+    widths = []
+    for label in keys:
+        left, _, right, _ = probe.textbbox((0, 0), label, font=font)
+        widths.append(max(cap_height, right - left + 2 * pad_x))
+
+    canvas = Image.new(
+        "RGBA",
+        (sum(widths) + gap * (len(keys) - 1) + shadow, cap_height + shadow),
+        (0, 0, 0, 0),
+    )
+    draw = ImageDraw.Draw(canvas)
+    radius = cap_height * 0.2
+    x = 0
+    for label, w in zip(keys, widths):
+        draw.rounded_rectangle(
+            [x + shadow, shadow, x + w - 1 + shadow, cap_height - 1 + shadow],
+            radius=radius, fill=(0, 0, 0, 60),
+        )
+        draw.rounded_rectangle(
+            [x, 0, x + w - 1, cap_height - 1], radius=radius,
+            fill=_BODY + (240,), outline=_EDGE + (255,), width=line,
+        )
+        draw.text(
+            (x + w / 2, cap_height / 2), label, font=font, anchor="mm",
+            fill=_EDGE + (255,),
+        )
+        x += w + gap
+    return canvas
+
+
+def _place_glyph(
+    overlay: "Image", x: int, y: int, r_outer: int, marker: str,
+    keys: Optional[list[str]] = None,
+) -> None:
+    """Composite the glyph beside the ring, never over it and never off the image.
+
+    Key caps, when there are any, hang under the mouse and move with it.
+    """
+    from PIL import Image
+
     width, height = overlay.size
-    glyph = _mouse_glyph(max(20, round(r_outer * 1.15)), marker)
+    mouse_w = max(20, round(r_outer * 1.15))
+    glyph = _mouse_glyph(mouse_w, marker)
+    if keys:
+        caps = _key_caps(keys, cap_height=round(mouse_w * 0.9))
+        pad = round(mouse_w * 0.75)          # _mouse_glyph's margin
+        top = glyph.height - pad + round(pad * 0.3)
+        both = Image.new(
+            "RGBA",
+            (max(glyph.width, pad + caps.width), max(glyph.height, top + caps.height)),
+            (0, 0, 0, 0),
+        )
+        both.alpha_composite(glyph)
+        both.alpha_composite(caps, dest=(pad, top))
+        if both.width <= width and both.height <= height:
+            glyph = both            # else the mouse alone still fits
     gw, gh = glyph.size
     if gw > width or gh > height:
         return          # too small an image to carry a legible glyph
@@ -134,11 +198,13 @@ def _place_glyph(overlay: "Image", x: int, y: int, r_outer: int, marker: str) ->
 
 
 def highlight_point(
-    image: "Image", x: int, y: int, marker: Optional[str] = None
+    image: "Image", x: int, y: int, marker: Optional[str] = None,
+    keys: Optional[list[str]] = None,
 ) -> "Image":
     """Draw a translucent highlight ring centred on (x, y) in image pixels.
 
-    ``marker`` — one of ``MARKERS`` — adds the mouse glyph next to the ring.
+    ``marker`` — one of ``MARKERS`` — adds the mouse glyph next to the ring,
+    and ``keys`` (labels such as "Ctrl") the key caps under it.
     """
     from PIL import Image, ImageDraw
 
@@ -161,7 +227,7 @@ def highlight_point(
         )
 
     if marker in MARKERS:
-        _place_glyph(overlay, x, y, r_outer, marker)
+        _place_glyph(overlay, x, y, r_outer, marker, keys)
 
     return Image.alpha_composite(base, overlay).convert("RGB")
 
@@ -172,6 +238,7 @@ def prepare_for_doc(
     max_width: int = 1200,
     jpeg_quality: int = 82,
     marker: Optional[str] = None,
+    keys: Optional[list[str]] = None,
 ) -> io.BytesIO:
     """Annotate (optional), downscale to ``max_width``, encode to JPEG bytes.
 
@@ -181,7 +248,7 @@ def prepare_for_doc(
 
     img = image
     if point is not None:
-        img = highlight_point(img, point[0], point[1], marker)
+        img = highlight_point(img, point[0], point[1], marker, keys)
 
     if img.width > max_width:
         ratio = max_width / img.width
