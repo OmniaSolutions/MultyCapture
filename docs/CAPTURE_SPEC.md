@@ -106,9 +106,11 @@ captures/
       ...
 ```
 
-`events.jsonl` is **JSON Lines**: each event is appended as a single line the
-moment it is recorded. This is crash-safe (a kill mid-session loses at most the
-in-flight event), streamable, and diff-friendly. Screenshots are referenced by
+`events.jsonl` is **JSON Lines**: each event is appended as a single line once
+its screenshot is saved, in recording order, by a writer thread that runs a
+fraction of a second behind the input. This is crash-safe (a kill mid-session
+loses only the events still queued, normally the last one), streamable, and
+diff-friendly. Screenshots are referenced by
 relative path and never inlined.
 
 One exception to append-only: the **most recent** line may be taken back, along
@@ -225,11 +227,13 @@ reported it at mouse-down, before the application reacted:
 }
 ```
 
-`ancestors` is read at the same moment as the element, in UIA's control
-view. A click often closes the window it lands in, and afterwards the chain
-can no longer be read. The walk stops starting calls after 150 ms; a chain cut
-short has `ancestors_complete: false`, as does an element written without
-the key. The ancestor values in the example are illustrative, not captured.
+`ancestors` is read in UIA's control view, starting at the same moment as the
+element: a click often closes the window it lands in, and afterwards the chain
+can no longer be read. The walk in the input hook stops starting calls after
+50 ms and carries on, before the line is written, for up to one more second.
+A chain that still did not reach the top-level window (time, an error, the
+window gone by then) has `ancestors_complete: false`, as does an element
+written without the key. The ancestor values in the example are illustrative, not captured.
 
 `element` is `null` on every other event type, in documentation recordings,
 on platforms without a lookup (Linux, for now), and whenever the lookup failed

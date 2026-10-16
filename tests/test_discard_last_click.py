@@ -77,6 +77,7 @@ def _click(rec, x=10, y=20):
 
 
 def _events(rec):
+    rec._writer.flush()             # lines are written on the writer thread
     return list(SessionReader(str(rec._writer.dir)).events())
 
 

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, asdict
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 
 # 0.2: optional ``element`` on every event, and ``capture_config.mode``.
@@ -228,6 +228,10 @@ class ElementInfo:
     ``ancestors`` runs from the parent up to the top-level window, without the
     desktop. ``ancestors_complete`` is false when the walk was cut short (time
     budget, an error), so a short chain is never mistaken for a shallow one.
+
+    ``resume_walk`` is not data: set by a backend whose walk in the hook ran out
+    of time, it carries on from where it stopped, off the hook, before the
+    event is written. Never serialized.
     """
     source: str                    # which API answered: "uia"
     name: str
@@ -240,6 +244,7 @@ class ElementInfo:
     runtime_id: list[int] = field(default_factory=list)
     ancestors: list[AncestorInfo] = field(default_factory=list)
     ancestors_complete: bool = False
+    resume_walk: Optional[Callable[[], None]] = field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {

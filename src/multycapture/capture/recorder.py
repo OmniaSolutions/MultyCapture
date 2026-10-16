@@ -9,8 +9,14 @@ Threading model
 ``pynput`` delivers mouse and keyboard callbacks on their own listener threads.
 Every mutation of recorder state and every write goes through ``self._lock`` so
 the two listener threads plus the idle-flush timer never interleave. Screenshots
-are grabbed inside the lock; ``mss`` grabs are sub-10ms so this is fine and keeps
-event ordering strictly correct.
+are grabbed inside the lock, which keeps event ordering strictly correct.
+
+On Windows those callbacks run inside the low-level hook procedure, and a hook
+that takes longer than a second is removed without notice. So the hook does
+only what must happen before the application sees the input: the active
+window, the screen grab (62-206 ms on a VM, not the sub-10 ms once assumed) and,
+in a test recording, the element. Encoding and saving the PNG (214-334 ms
+there) and writing the line happen on the session writer's thread.
 
 Keyboard consolidation
 ----------------------
@@ -242,6 +248,11 @@ class Recorder:
         else, or the click was never recorded, the user's own last action must
         not be the thing that disappears.
         """
+        # The click may still be on the writer thread. Wait for it here, not
+        # under the lock, where a click arriving meanwhile would wait too.
+        writer = self._writer
+        if writer is not None:
+            writer.flush()
         with self._lock:
             if self._writer is None or self._stopping:
                 return False
@@ -418,19 +429,19 @@ class Recorder:
         monitor_idx = self._monitor_index_at(point)
         region = self._region_for(point, window, monitor_idx)
 
-        shot_rel: Optional[str] = None
+        # The grab stays here, in the hook: it has to show the screen before the
+        # application reacts. Encoding and saving it happen on the writer thread.
         try:
             image = self.grabber.grab(region)
-            shot_rel = self._writer.save_shot(image, seq)
         except Exception:
-            shot_rel = None  # record the event even if the grab failed
+            image = None  # record the event even if the grab failed
 
         event = Event(
             seq=seq,
             t=time.monotonic() - self._start_mono,
             ts=datetime.datetime.now().isoformat(),
             type=etype,
-            screenshot=shot_rel,
+            screenshot=None,      # set by the writer once the PNG is saved
             mouse=point,
             monitor=monitor_idx,
             window=window,
@@ -438,7 +449,14 @@ class Recorder:
             detail=detail,
             element=element,
         )
-        self._writer.append_event(event)
+        self._writer.submit(event, image, before_write=self._finish_element)
+
+    @staticmethod
+    def _finish_element(event: Event) -> None:
+        """On the writer thread: complete an ancestor chain the hook cut short."""
+        element = event.element
+        if element is not None and element.resume_walk is not None:
+            element.resume_walk()
 
     def _is_own_window(self, window: Optional[WindowInfo]) -> bool:
         """True if this window is MultyCapture's own.

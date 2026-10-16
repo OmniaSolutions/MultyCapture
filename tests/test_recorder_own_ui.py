@@ -86,6 +86,7 @@ def recorder(tmp_path):
 
 def _events(rec):
     rec._flush_pending()
+    rec._writer.flush()             # lines are written on the writer thread
     return list(SessionReader(str(rec._writer.dir)).events())
 
 
@@ -173,6 +174,7 @@ def test_typing_before_the_menu_opened_is_kept(recorder):
         recorder._on_press(_Char(char))
     recorder.suspend()
 
+    recorder._writer.flush()
     events = list(SessionReader(str(recorder._writer.dir)).events())
     assert [e.type for e in events] == [EventType.TYPE]
     assert events[0].detail.text == "hello"

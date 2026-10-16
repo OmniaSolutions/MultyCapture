@@ -911,3 +911,50 @@ change.
 after each step, any user interface for choosing the mode, and the replay
 engine. The walk has not been timed end to end on a CAD. SolidWorks' CommandManager buttons and its graphics area expose no
 element of their own, so OCR or image matching stays necessary there.
+
+## 2026-10-16 — Screenshots are saved off the input hook; a slow ancestor walk is finished there too
+
+**Decision.** The click handler grabs the screen and reads the element, then
+hands the event to a writer thread (`SessionWriter.submit`, thread
+`multycapture-writer`), which saves the PNG and appends the line to
+`events.jsonl`, in order. The ancestor walk gets 50 ms inside the hook; a chain
+cut short carries `ElementInfo.resume_walk`, which the writer thread runs before
+the line is written, with up to 1 s more. The tray's "discard the last click"
+first waits for the queue (outside the recorder's lock).
+
+**Rationale.** Measured on the VM, a click spent 300-500 ms inside the hook,
+two thirds of it saving the PNG (entry of 2026-10-15) — a third of the second
+after which Windows drops the hook, before any slow element lookup. With the
+save moved out, the same three-dialog script measured 46-108 ms per click in a
+test recording (element 11-17 ms, grab 35-92 ms) and 49-97 ms in a
+documentation one; the save, 156-275 ms, now runs on the writer thread.
+
+The walk budget comes from the CAD VM (Inventor 2025 and SolidWorks 2025, the
+336-point grid twice). With the walk wholly in the hook (150 ms budget) the
+handler peaked at 227-231 ms on Inventor and left 6-7 chains incomplete per
+pass. Each container of Inventor's ribbon (`Semplificazione`, `id_TabAssemble`,
+`Assembly`, `Ribbon`) costs 30-40 ms to cross, against about 1.5 ms for a
+Win32 level; the raw view costs the same. With 50 ms in the hook and the rest
+on the writer thread: hook median 11.6-12.2 ms, p95 about 91 ms, maximum
+125.7-130.5 ms; 29-30 Inventor points per pass needed the resume (median about
+58 ms, at most 108 ms), and all 672 chains came out complete. A walk that meets
+a missing parent before the desktop — the window has closed — is now marked
+incomplete rather than complete.
+
+**Alternatives rejected.**
+
+- *Faster PNG compression in the hook.* On a 1920×976 shot, level 6 took 86 ms
+  (370 KB), level 1 61 ms (401 KB), level 0 41 ms: about 30% saved, with the
+  save still in the hook.
+
+**Costs accepted.**
+
+- If the process dies, the events still in the queue are lost; the lines
+  already written stay valid (`events.jsonl` is still appended line by line).
+- The queue has no bound: each waiting event holds its grabbed image, about
+  6 MB for a full-HD screen. Clicks faster than one save every ~200 ms for a
+  long time would grow it; not seen in use.
+
+**Not covered yet.** The grab itself stays in the hook (35-206 ms measured on
+the VM). The whole click — hooks, grab and element together — has not been run
+on the CAD VM, which has no pynput or mss installed.

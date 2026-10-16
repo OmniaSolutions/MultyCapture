@@ -78,6 +78,7 @@ def recorder(tmp_path):
 
 def _events(rec):
     rec._flush_pending()
+    rec._writer.flush()             # lines are written on the writer thread
     return list(SessionReader(str(rec._writer.dir)).events())
 
 
@@ -156,6 +157,7 @@ def test_every_key_mode_records_plain_letters_too(tmp_path):
     rec._start_mono = time.monotonic()
     try:
         rec._on_press(_Char("x"))
+        rec._writer.flush()
         events = list(SessionReader(str(rec._writer.dir)).events())
         assert [e.type for e in events] == [EventType.KEY]
         assert events[0].detail.combo == "x"

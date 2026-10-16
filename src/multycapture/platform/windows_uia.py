@@ -8,12 +8,16 @@ documented rather than assumed:
   longer than ``LowLevelHooksTimeout`` (at most one second). So the lookup is
   a single cross-process call, ``ElementFromPointBuildCache``, that brings back
   every property at once.
-- **The ancestors are read in the hook too, under a budget.** After the click
-  the application may close the very dialog the element sat in, and a walk from
-  it then returns nothing, without an error (measured). UIA cannot cache
-  ancestors with the element (``TreeScope_Ancestors`` is rejected with
-  E_INVALIDARG), so it is one call per level: 3-9 ms on a plain dialog, 13 ms
-  median and up to ~65 ms on CAD interfaces. :data:`ANCESTOR_BUDGET_S` caps it.
+- **The ancestors are read in two parts.** After the click the application may
+  close the very dialog the element sat in, and a walk from it then returns
+  nothing, without an error (measured), so the walk starts in the hook. UIA
+  cannot cache ancestors with the element (``TreeScope_Ancestors`` is rejected
+  with E_INVALIDARG): it is one call per level, ~1.5 ms for a Win32 window but
+  30-40 ms for each container of Inventor's ribbon, 150-195 ms for a ribbon
+  button. So the hook walks for :data:`HOOK_WALK_BUDGET_S`, enough for a
+  dialog, and :attr:`ElementInfo.resume_walk` carries on from there on the
+  writer thread, under :data:`RESUME_WALK_BUDGET_S`, before the event is
+  written. A window gone by then leaves the chain marked incomplete.
 - **Set-up is expensive and per-process.** Importing comtypes and generating
   the UIAutomationClient module took about one second on the test VM; the
   first client created in a process took another ~70 ms before its first
@@ -40,9 +44,13 @@ from ..model import AncestorInfo, ElementInfo, Rect
 # the hook timeout when an application stops answering.
 TIMEOUT_MS = 250
 
-# The walk stops starting new calls after this long; one already running can
-# still take TIMEOUT_MS, so the worst case stays well under the hook's second.
-ANCESTOR_BUDGET_S = 0.150
+# The walk in the hook stops starting new calls after this long; one already
+# running can still take TIMEOUT_MS, so the worst case stays well under the
+# hook's second. A Win32 dialog's levels cost ~1.5 ms each.
+HOOK_WALK_BUDGET_S = 0.050
+
+# Off the hook, only the writer waits: room for a ribbon's 30-40 ms levels.
+RESUME_WALK_BUDGET_S = 1.0
 
 # UIA property ids, fetched together in one round trip.
 _RUNTIME_ID = 30000
@@ -67,13 +75,15 @@ def walk_ancestors(
     parent_of: Callable[[T], Optional[T]],
     is_root: Callable[[T], bool],
     describe: Callable[[T], AncestorInfo],
-    budget_s: float = ANCESTOR_BUDGET_S,
+    budget_s: float = HOOK_WALK_BUDGET_S,
     clock: Callable[[], float] = time.perf_counter,
 ) -> tuple[list[AncestorInfo], bool]:
     """The chain of containers above ``element``, and whether it is complete.
 
-    Stops at the root (not included) or at ``None``: complete. Stops when the
-    budget runs out or a call fails: what was read so far, incomplete.
+    Stops at the root (not included): complete. Stops when the budget runs
+    out, a call fails, or there is no parent short of the root, which is what
+    UIA answers once the element's window is gone: what was read so far,
+    incomplete.
     """
     deadline = clock() + budget_s
     chain: list[AncestorInfo] = []
@@ -82,7 +92,9 @@ def walk_ancestors(
             return chain, False
         try:
             element = parent_of(element)
-            if element is None or is_root(element):
+            if not element:
+                return chain, False
+            if is_root(element):
                 return chain, True
             chain.append(describe(element))
         except Exception:
@@ -142,14 +154,47 @@ class UiaLookup:
             info = self._describe(element)
         except Exception:
             return None
-        if info is not None:
-            info.ancestors, info.ancestors_complete = walk_ancestors(
-                element,
-                parent_of=lambda e: walker.GetParentElementBuildCache(e, request),
-                is_root=lambda e: _runtime_id(e) == root_id,
-                describe=self._describe_ancestor,
-            )
+        if info is None:
+            return None
+        reached = [element]     # the last element in the chain: a resume starts there
+
+        def describe(e) -> AncestorInfo:
+            ancestor = self._describe_ancestor(e)
+            reached[0] = e
+            return ancestor
+
+        info.ancestors, info.ancestors_complete = walk_ancestors(
+            element,
+            parent_of=lambda e: walker.GetParentElementBuildCache(e, request),
+            is_root=lambda e: _runtime_id(e) == root_id,
+            describe=describe,
+            budget_s=HOOK_WALK_BUDGET_S,
+        )
+        if not info.ancestors_complete:
+            info.resume_walk = lambda: self._resume_walk(info, reached[0])
         return info
+
+    def _resume_walk(self, info: ElementInfo, start) -> None:
+        """Carry on a cut-short walk from ``start``, on the calling thread.
+
+        UIA elements can be used from any thread of the process (measured: a
+        walk from another thread answered in 5 ms); this one gets its own
+        client, as every thread does.
+        """
+        info.resume_walk = None
+        try:
+            uia, request, walker, root_id = self._client()
+        except Exception:
+            return
+        more, complete = walk_ancestors(
+            start,
+            parent_of=lambda e: walker.GetParentElementBuildCache(e, request),
+            is_root=lambda e: _runtime_id(e) == root_id,
+            describe=self._describe_ancestor,
+            budget_s=RESUME_WALK_BUDGET_S,
+        )
+        info.ancestors = info.ancestors + more
+        info.ancestors_complete = complete
 
     # ------------------------------------------------------------------ #
     def _client(self):

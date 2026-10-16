@@ -172,6 +172,16 @@ def test_the_walk_stops_on_its_budget_and_says_so():
     assert not complete
 
 
+def test_a_parent_missing_short_of_the_desktop_is_not_a_complete_chain():
+    """What UIA answers once the element's window has closed: no parent, no error."""
+    gone = {"button": "pane", "pane": None}
+    chain, complete = walk_ancestors(
+        "button", parent_of=gone.get, is_root=lambda e: e == "root", describe=_named,
+    )
+    assert [a.name for a in chain] == ["pane"]
+    assert not complete
+
+
 def test_a_failing_provider_ends_the_walk_incomplete():
     def parent_of(e):
         if e == "pane":
@@ -380,6 +390,26 @@ def test_uia_reads_the_chain_up_to_the_window_without_the_desktop(uia_backend):
         (_ProbeButton.WINDOW_TEXT, "#32770"),
     ]
     assert element.ancestors_complete
+
+
+@windows_only
+def test_a_walk_cut_short_in_the_hook_is_finished_on_another_thread(uia_backend, monkeypatch):
+    """The writer thread resumes it, with the elements the hook thread found."""
+    from multycapture.platform import windows_uia
+    monkeypatch.setattr(windows_uia, "HOOK_WALK_BUDGET_S", -1.0)   # no time at all
+    with _ProbeButton() as probe:
+        element = uia_backend.element_at(*probe.center)
+        assert element is not None
+        assert element.ancestors == [] and not element.ancestors_complete
+        assert element.resume_walk is not None
+        t = threading.Thread(target=element.resume_walk)
+        t.start()
+        t.join(timeout=10.0)
+    assert [(a.name, a.class_name) for a in element.ancestors] == [
+        (_ProbeButton.WINDOW_TEXT, "#32770"),
+    ]
+    assert element.ancestors_complete
+    assert element.resume_walk is None
 
 
 @windows_only
