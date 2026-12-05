@@ -347,6 +347,29 @@ mc doc --last               # build a document from the most recent recording
 | `--keyboard consolidate\|every_key\|shortcuts_only` | how keystrokes are recorded (default `consolidate`) |
 | `--mode documentation\|test` | what the recording is for; `test` also names each clicked control (default `documentation`) |
 | `--stop COMBO` | stop hotkey (default `ctrl+alt+q`) |
+| `--on-finish PROGRAM` | when the recording is over, start this program (see below) |
+| `--context FILE` | a JSON object passed on to that program as it is |
+
+`mc tray` (and `mc-tray`) take `--on-finish` and `--context` too.
+
+### Handing a recording to another program
+
+With `--on-finish PROGRAM`, MultyCapture starts `PROGRAM` once a recording is
+over and gives it, as its only argument, the path of `finish.json`: a file
+written into the session folder that says where the recording, its document
+and the log are. The tray does this after the automatic `.docx`, so the
+program gets the document too; `mc record` builds no document, so it gets none.
+MultyCapture does not wait for the program and does not read what it does.
+
+This is how another application can let its users report a problem: it starts
+MultyCapture with `--on-finish` pointing at its own reporting program and with
+`--context` naming what it knows (product, version, the error shown), and the
+reporting program sends what was recorded. The fields of `finish.json` are in
+[CAPTURE_SPEC.md](CAPTURE_SPEC.md#10-the-finish-action-finishjson).
+
+`PROGRAM` is the path of the program itself, not a command line: no quoting is
+needed for spaces, and nothing goes through a shell. If it cannot be started
+the tray says so; the recording is kept either way.
 
 `mc doc [SESSION]`:
 

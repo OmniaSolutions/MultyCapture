@@ -104,6 +104,7 @@ captures/
       000001.png
       000002.png
       ...
+    finish.json         # only with a finish action, written when it is started (§10)
 ```
 
 `events.jsonl` is **JSON Lines**: each event is appended as a single line once
@@ -259,3 +260,38 @@ said, unedited. A reader of schema 0.1 files sees no `element` key at all.
 Screencast rendering, step de-duplication, annotation, and doc generation all read
 this event stream and are specified separately. This document governs only how raw
 capture data is produced and stored.
+
+## 10. The finish action (finish.json)
+
+With `--on-finish PROGRAM` (tray, `mc tray`, `mc record`), MultyCapture writes
+`finish.json` into the session folder once the recording is over and starts
+`PROGRAM` with the file's path as its only argument (`argv[1]`). The tray does
+it after the automatic document, whether that succeeded or not; at once when no
+document is built (switched off, cancelled, or an empty recording). It is
+started detached: MultyCapture does not wait for it, and a program that cannot
+be started is reported to the user, never retried.
+
+```jsonc
+{
+  "manifest_version": 1,                 // raised only when a field changes meaning or goes
+  "app": "MultyCapture",
+  "app_version": "2026.1.1",
+  "finished_at": "2026-12-05T15:02:11.481002",   // ISO-8601, local
+  "session_dir": "/home/u/.local/share/MultyCapture/captures/session_20261205_150102",
+  "session_json": ".../session_20261205_150102/session.json",
+  "events_jsonl": ".../session_20261205_150102/events.jsonl",
+  "shots_dir": ".../session_20261205_150102/shots",
+  "event_count": 12,                     // may be 0: the program decides what to do then
+  "document": "/home/u/Documents/MultyCapture/session_20261205_150102.docx",  // or null
+  "log": "/home/u/.local/share/MultyCapture/logs/multycapture.log",
+  "context": { }                          // the --context object, as given; {} without one
+}
+```
+
+- Every path is absolute.
+- `document` is `null` when no document was built or building it failed.
+- `context` is never read by MultyCapture. Whoever starts it puts there what the
+  program needs (product, version, the error being reported); a `--context`
+  file that is not a JSON object stops MultyCapture before it records anything.
+- A new field may appear without `manifest_version` changing: a program must
+  ignore the fields it does not know.

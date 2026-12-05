@@ -4,10 +4,12 @@ Usage:
     mc record [--out DIR] [--scope monitor|window|virtual_desktop]
               [--keyboard consolidate|every_key|shortcuts_only]
               [--mode documentation|test] [--stop COMBO]
+              [--on-finish PROGRAM] [--context FILE]
 
 ``mc record`` starts a global capture session and writes a session folder under
 ``--out`` (default: the per-user captures directory, see :mod:`.paths`). Stop it
-with the stop hotkey (default Ctrl+Alt+Q) or Ctrl+C.
+with the stop hotkey (default Ctrl+Alt+Q) or Ctrl+C. With ``--on-finish`` the
+recording is then handed to that program (see :mod:`.finish`).
 """
 
 from __future__ import annotations
@@ -15,13 +17,26 @@ from __future__ import annotations
 import argparse
 import sys
 
-from . import paths
+from . import finish, paths
 from .model import CaptureConfig, CaptureMode, KeyboardMode, ShotScope
 from .platform import PlatformError
 
 
+def _finish_context(args: argparse.Namespace):
+    """The --context object, or None; exits on a file that cannot be read."""
+    if not args.context:
+        return None
+    try:
+        return finish.read_context(args.context)
+    except finish.FinishActionError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(2)
+
+
 def _cmd_record(args: argparse.Namespace) -> int:
     from .capture import Recorder
+
+    context = _finish_context(args)
 
     config = CaptureConfig(
         shot_scope=ShotScope(args.scope),
@@ -45,6 +60,14 @@ def _cmd_record(args: argparse.Namespace) -> int:
         rec.stop()
 
     print(f"Done. {rec.event_count} events written to {rec.session_dir}")
+    if args.on_finish:
+        try:
+            manifest = finish.run(args.on_finish, rec.session_dir, rec.event_count,
+                                  context=context)
+        except finish.FinishActionError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            return 3
+        print(f"Handed over to {args.on_finish} ({manifest})")
     return 0
 
 
@@ -80,7 +103,13 @@ def _cmd_doc(args: argparse.Namespace) -> int:
 
 def _cmd_tray(args: argparse.Namespace) -> int:
     from .gui.tray import main as tray_main
-    return tray_main()
+
+    argv = []
+    if args.on_finish:
+        argv += ["--on-finish", args.on_finish]
+    if args.context:
+        argv += ["--context", args.context]
+    return tray_main(argv)
 
 
 def _cmd_selftest(args: argparse.Namespace) -> int:
@@ -90,6 +119,7 @@ def _cmd_selftest(args: argparse.Namespace) -> int:
         "multycapture.model", "multycapture.platform",
         "multycapture.capture.recorder", "multycapture.capture.grabber",
         "multycapture.capture.session_reader", "multycapture.generate.docx_writer",
+        "multycapture.finish",
         "multycapture.generate.condense", "multycapture.gui.tray",
         "mss", "pynput.mouse", "pynput.keyboard", "PySide6.QtWidgets",
     ]
@@ -125,6 +155,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="what the recording is for; test also names each clicked control (default: documentation)",
     )
     rec.add_argument("--stop", default="ctrl+alt+q", help="stop hotkey combo (default: ctrl+alt+q)")
+    finish.add_arguments(rec)
     rec.set_defaults(func=_cmd_record)
 
     doc = sub.add_parser("doc", help="generate a .docx from a captured session")
@@ -157,6 +188,7 @@ def build_parser() -> argparse.ArgumentParser:
     doc.set_defaults(func=_cmd_doc)
 
     tray = sub.add_parser("tray", help="run the system-tray control app (PySide6)")
+    finish.add_arguments(tray)
     tray.set_defaults(func=_cmd_tray)
 
     st = sub.add_parser("selftest", help="verify all modules import (used by packaging CI)")

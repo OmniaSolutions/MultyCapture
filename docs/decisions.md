@@ -1003,3 +1003,47 @@ which toggles a bounding box) stays a "Type “b”" step: the recorder cannot t
 an application shortcut from text. Keys held at a release with `capture_on` =
 up are recorded the same way. Pillow's floor rises to 10.1 for
 `ImageFont.load_default(size=...)`, the font of the key caps.
+
+---
+
+## 2026-12-05 — A finished recording can be handed to another program
+
+**Decision.** `--on-finish PROGRAM` (tray, `mc tray`, `mc record`) starts
+`PROGRAM` once a recording is over, with the path of a manifest written into
+the session folder, `finish.json`, as its only argument; `--context FILE`
+passes a JSON object through it untouched. The tray hands the recording over
+after the automatic document, with its path, and at once when no document is
+built. The tray's two ways of stopping (the menu, the hotkey seen by the poll)
+now share one path, `_recording_over`, which does the notification, the
+document and the hand-over. The format is in `CAPTURE_SPEC.md` §10.
+
+**Rationale.** OmniaSolutions wants its programs to let users report a problem
+by recording it: the open part (this program) manages the recording, a closed
+program of theirs sends it and opens a support ticket — by web service when
+the product has an activation code, by a mail to support otherwise (Matteo,
+2026-12-05). The same reporting program is also to be started from the error
+dialogs of those products, so it cannot live inside MultyCapture anyway.
+
+**Alternatives rejected.**
+
+- *A Python function loaded in-process (entry point or plugin folder).* The
+  frozen build cannot import a package installed beside it, a crash in the
+  plugin would take the recorder down, and a closed plugin loaded into this
+  GPL program would form one work with it; a separate program started with a
+  file is at arm's length. Matteo agreed on the separate program, built with
+  Nuitka.
+- *A command line with arguments in place of a program path.* Quoting differs
+  between platforms and a shell would be one more thing to escape; everything
+  the program needs goes into the manifest or the context instead.
+- *Sending mail from MultyCapture or the customer's machine over SMTP.* It
+  would need credentials shipped inside a binary, and outgoing mail ports are
+  often closed; how to send is the reporting program's business.
+- *Skipping the hand-over for an empty recording.* The program may have more
+  to report than the steps (the error a product showed), so it is told and
+  decides; `event_count` says there is nothing recorded.
+
+**Not covered yet.** A mode in which another program starts a recording and
+gets it back without the tray menu (`mc report`), and the dialog asking the
+user to describe the problem, come next. The hand-over is tested on Linux;
+the Windows flags (`DETACHED_PROCESS`, a `.bat` as the program in the test)
+have not run on Windows yet.
