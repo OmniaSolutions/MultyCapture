@@ -5,6 +5,7 @@ Usage:
               [--keyboard consolidate|every_key|shortcuts_only]
               [--mode documentation|test] [--stop COMBO]
               [--on-finish PROGRAM] [--context FILE]
+    mc report --on-finish PROGRAM [--context FILE]
 
 ``mc record`` starts a global capture session and writes a session folder under
 ``--out`` (default: the per-user captures directory, see :mod:`.paths`). Stop it
@@ -101,6 +102,21 @@ def _cmd_doc(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_report(args: argparse.Namespace) -> int:
+    """The tray in report mode: one recording, described, handed over, quit."""
+    if not args.on_finish:
+        print("error: mc report needs --on-finish, the program that sends the report",
+              file=sys.stderr)
+        return 2
+    _finish_context(args)       # a bad context stops it before anything is recorded
+    from .gui.tray import main as tray_main
+
+    argv = ["--report", "--on-finish", args.on_finish]
+    if args.context:
+        argv += ["--context", args.context]
+    return tray_main(argv)
+
+
 def _cmd_tray(args: argparse.Namespace) -> int:
     from .gui.tray import main as tray_main
 
@@ -189,6 +205,13 @@ def build_parser() -> argparse.ArgumentParser:
 
     tray = sub.add_parser("tray", help="run the system-tray control app (PySide6)")
     finish.add_arguments(tray)
+
+    report = sub.add_parser(
+        "report",
+        help="record one problem report for another program: describe it, hand it over, quit",
+    )
+    finish.add_arguments(report)
+    report.set_defaults(func=_cmd_report)
     tray.set_defaults(func=_cmd_tray)
 
     st = sub.add_parser("selftest", help="verify all modules import (used by packaging CI)")

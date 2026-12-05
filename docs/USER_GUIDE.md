@@ -336,6 +336,7 @@ everything you typed while recording.
 mc tray                     # the tray application
 mc record                   # record; stop with Ctrl+Alt+Q or Ctrl+C
 mc doc --last               # build a document from the most recent recording
+mc report --on-finish PROGRAM   # record one problem report for PROGRAM, then quit
 ```
 
 `mc record`:
@@ -370,6 +371,21 @@ reporting program sends what was recorded. The fields of `finish.json` are in
 `PROGRAM` is the path of the program itself, not a command line: no quoting is
 needed for spaces, and nothing goes through a shell. If it cannot be started
 the tray says so; the recording is kept either way.
+
+### Reporting a problem (`mc report`)
+
+`mc report --on-finish PROGRAM [--context FILE]` is what another application
+starts when its user wants to report a problem. The tray icon appears and the
+recording starts by itself after the start delay; the user reproduces the
+problem and stops it — Ctrl+Alt+Q, a click on the icon, or **Stop and describe
+the problem** in its menu, which offers only that and **Cancel the report**.
+
+A window then asks what went wrong. **Send** builds the document on a blank
+page (no template question, no AI, and it is not opened), hands everything to
+`PROGRAM` with the description in `finish.json`, and MultyCapture quits.
+**Cancel**, there or in the menu, hands nothing over and quits; the recording
+stays in the captures folder. A report does not change the settings of your
+own tray.
 
 `mc doc [SESSION]`:
 

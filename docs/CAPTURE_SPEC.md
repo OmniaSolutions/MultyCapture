@@ -263,7 +263,7 @@ capture data is produced and stored.
 
 ## 10. The finish action (finish.json)
 
-With `--on-finish PROGRAM` (tray, `mc tray`, `mc record`), MultyCapture writes
+With `--on-finish PROGRAM` (tray, `mc tray`, `mc record`, `mc report`), MultyCapture writes
 `finish.json` into the session folder once the recording is over and starts
 `PROGRAM` with the file's path as its only argument (`argv[1]`). The tray does
 it after the automatic document, whether that succeeded or not; at once when no
@@ -284,7 +284,8 @@ be started is reported to the user, never retried.
   "event_count": 12,                     // may be 0: the program decides what to do then
   "document": "/home/u/Documents/MultyCapture/session_20261205_150102.docx",  // or null
   "log": "/home/u/.local/share/MultyCapture/logs/multycapture.log",
-  "context": { }                          // the --context object, as given; {} without one
+  "context": { },                         // the --context object, as given; {} without one
+  "description": ""                       // what the user wrote about the problem (mc report); "" otherwise
 }
 ```
 

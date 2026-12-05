@@ -1047,3 +1047,41 @@ gets it back without the tray menu (`mc report`), and the dialog asking the
 user to describe the problem, come next. The hand-over is tested on Linux;
 the Windows flags (`DETACHED_PROCESS`, a `.bat` as the program in the test)
 have not run on Windows yet.
+
+---
+
+## 2026-12-05 — `mc report`: the tray, in a mode of its own, for one report
+
+**Decision.** `mc report --on-finish PROGRAM [--context FILE]` (and
+`mc-tray --report …`) starts the tray in report mode: the recording starts by
+itself after the start delay, the menu shows only "Stop and describe the
+problem" and "Cancel the report", a click on the icon only stops, and when the
+recording is over a dialog asks the user to describe the problem. Send builds
+the document on a blank page, without AI and without opening it, hands it to
+the finish action with the description (`description` in `finish.json`), and
+quits. Cancel — in the dialog or the menu — hands nothing over and quits; the
+recording is kept. Report mode changes no stored setting. It refuses to start
+without `--on-finish`.
+
+**Rationale.** A program that lets its users report a problem (Client2019,
+CoreBom, OmniaConfigurator3, from their error dialogs) needs one recording and
+then the hand-over, with no choices on the way: the template chooser, the AI
+confirmation and an editor opening on the document would all be questions the
+user cannot answer about a report for somebody else.
+
+**Alternatives rejected.**
+
+- *A second application or window just for reports.* The tray already has the
+  countdown, the icon states, the stop hotkey, its own clicks kept out of the
+  recording and the document job; a copy of them would be the same function
+  written twice.
+- *Asking for the description before the recording.* The user knows what to
+  say once they have reproduced the problem, not before.
+- *Treating a cancelled description as an empty one.* Cancel means the user
+  changed their mind; sending anyway would be the one thing they did not want.
+- *Counting the document's steps in the dialog.* The dialog says how many
+  actions were recorded (events); the steps are condensed only when the
+  document is built, after it.
+
+**Not covered yet.** Run on Linux only (offscreen and Xvfb); a recording made
+from a real product's error dialog, on Windows, has not been tried.

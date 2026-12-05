@@ -138,7 +138,7 @@ def test_without_a_document_it_is_handed_over_at_once(tray, capture, handed):
     _, session_dir = capture
     tray.auto_doc = False
     tray._recording_over(str(session_dir), 2, "Recording stopped")
-    assert handed == [("/opt/reporter/report", str(session_dir), 2, None, {"product": "CoreBom"})]
+    assert handed == [("/opt/reporter/report", str(session_dir), 2, None, {"product": "CoreBom"}, "")]
 
 
 def test_with_a_document_it_waits_for_it(tray, capture, handed, documents_dir):
@@ -147,7 +147,7 @@ def test_with_a_document_it_waits_for_it(tray, capture, handed, documents_dir):
     assert handed == []                     # not before the document exists
     assert wait_for_doc(tray)
     document = str(documents_dir / f"{SESSION_ID}.docx")
-    assert handed == [("/opt/reporter/report", str(session_dir), 2, document, {"product": "CoreBom"})]
+    assert handed == [("/opt/reporter/report", str(session_dir), 2, document, {"product": "CoreBom"}, "")]
     assert Path(document).is_file()
 
 
@@ -161,14 +161,14 @@ def test_a_failed_document_still_hands_it_over(tray, capture, handed, monkeypatc
     _, session_dir = capture
     tray._recording_over(str(session_dir), 2, "Recording stopped")
     assert wait_for_doc(tray)
-    assert handed == [("/opt/reporter/report", str(session_dir), 2, None, {"product": "CoreBom"})]
+    assert handed == [("/opt/reporter/report", str(session_dir), 2, None, {"product": "CoreBom"}, "")]
 
 
 def test_an_empty_recording_is_handed_over_too(tray, capture, handed):
     """The program may have more to report than the steps (an error message)."""
     _, session_dir = capture
     tray._recording_over(str(session_dir), 0, "Recording stopped")
-    assert handed == [("/opt/reporter/report", str(session_dir), 0, None, {"product": "CoreBom"})]
+    assert handed == [("/opt/reporter/report", str(session_dir), 0, None, {"product": "CoreBom"}, "")]
 
 
 def test_no_action_no_hand_over(tray, capture, handed):
