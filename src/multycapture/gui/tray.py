@@ -18,6 +18,13 @@ When a finish action is given (``--on-finish``, see :mod:`..finish`), the
 program is started once the recording is over: after the automatic document,
 with its path, or at once when there is none.
 
+In *report mode* (``mc report``) the tray is started by another program so
+that its user can report a problem: the recording starts by itself after the
+countdown, the menu offers only Stop and Cancel, the user is asked to describe
+the problem when it stops, the document is built on a blank page and not
+opened, the finish action gets the recording and the description, and the
+tray quits.
+
 Both routes answer the template question the same way: the "Template" submenu
 either names the .docx to build on (or an explicit blank document), in which
 case nothing is asked, or leaves it at "ask every time" and the chooser opens.
@@ -49,7 +56,7 @@ from ..ai import credentials, providers
 from ..ai import rewrite as ai_rewrite
 from ..capture import Recorder, SessionReader
 from ..model import CaptureConfig, CaptureMode
-from . import ai_dialog, notify, tray_icon
+from . import ai_dialog, notify, report_dialog, tray_icon
 from .template_dialog import ask as ask_template
 
 #: The user guide, on the web rather than the copy shipped beside the program.
@@ -85,6 +92,7 @@ class TrayApp:
         root: Optional[str] = None,
         on_finish: Optional[str] = None,
         context: Optional[dict] = None,
+        report: bool = False,
     ) -> None:
         # Resolved here rather than as a default argument so tests can point it
         # somewhere else without the module-import-time value getting baked in.
@@ -95,6 +103,12 @@ class TrayApp:
         self.context = context or {}
         # (session dir, event count) waiting for its document to be built
         self._finish_pending: Optional[tuple[str, int]] = None
+        # Report mode: one recording for another program, then quit. What the
+        # user wrote about the problem goes to the finish action with it.
+        if report and not on_finish:
+            raise ValueError("a report needs a finish action: the program that sends it")
+        self.report = report
+        self._description = ""
         self.settings = QSettings("MultyCapture", "MultyCapture")
         self.start_delay = int(self.settings.value("start_delay", _DEFAULT_DELAY))
         self.auto_doc = self.settings.value("auto_doc", _DEFAULT_AUTO_DOC, type=bool)
@@ -117,6 +131,12 @@ class TrayApp:
         self.ai_prompt = self.settings.value("ai_prompt", "") or ai.DEFAULT_PROMPT
         # remembered destination for "Generate .docx…" (None until first use)
         self._last_doc_dir: Optional[str] = self.settings.value("last_doc_dir") or None
+        if report:
+            # A report always comes with its document, built without a question
+            # and without sending anything to an AI backend; nothing is stored,
+            # so the user's own tray keeps its settings.
+            self.auto_doc = True
+            self.ai_enabled = False
 
         self._recorder: Optional[Recorder] = None
         self._recording = False
@@ -145,6 +165,15 @@ class TrayApp:
         self._poll.setInterval(400)
         self._poll.timeout.connect(self._poll_state)
         self._poll.start()
+
+        if report:
+            self._report_menu()
+            # Once the event loop runs, since the countdown is driven by it. A
+            # timer of our own rather than singleShot, so it can be stopped.
+            self._report_start = QTimer()
+            self._report_start.setSingleShot(True)
+            self._report_start.timeout.connect(self.start_recording)
+            self._report_start.start(0)
 
     # ------------------------------------------------------------------ #
     # menu
@@ -250,6 +279,35 @@ class TrayApp:
 
         self.tray.setContextMenu(self.menu)
 
+    def _report_menu(self) -> None:
+        """Report mode: Stop and Cancel, nothing else to choose or open."""
+        for action in self.menu.actions():
+            action.setVisible(False)
+        self.act_stop.setText("Stop and describe the problem")
+        self.act_stop.setVisible(True)
+        self.act_cancel = QAction("Cancel the report", self.menu)
+        self.act_cancel.triggered.connect(self.cancel_report)
+        self.menu.addAction(self.act_cancel)
+
+    def cancel_report(self) -> None:
+        """Stop without handing anything over; the recording stays on disk."""
+        if self._counting:
+            self._countdown.stop()
+            self._counting = False
+        session_dir = None
+        if self._recording and self._recorder is not None:
+            session_dir = self._recorder.session_dir
+            self._recorder.stop()
+            self._recording = False
+        self._reset_idle()
+        kept = f"The recording is kept in {session_dir}." if session_dir else "Nothing was recorded."
+        self._notify("Report cancelled", kept)
+        self._end_report()
+
+    def _end_report(self) -> None:
+        """Report mode is one recording: once it is handed over (or not), quit."""
+        self.quit()
+
     @staticmethod
     def _delay_label(secs: int) -> str:
         return "No delay" if secs == 0 else f"{secs} seconds"
@@ -348,7 +406,7 @@ class TrayApp:
         template is used without asking, and no configured template means the
         question gets asked.
         """
-        if self.template_mode == _BLANK:
+        if self.template_mode == _BLANK or self.report:
             return True, None
         if self.template_mode == _FILE and self.template_file:
             if Path(self.template_file).is_file():
@@ -516,6 +574,8 @@ class TrayApp:
             self._reset_idle()
             self._notify("MultyCapture — could not start", str(exc),
                          QSystemTrayIcon.Critical)
+            if self.report:
+                self._end_report()
             return
         self._recording = True
         self.tray.setIcon(self._icon(_RECORDING))
@@ -531,6 +591,8 @@ class TrayApp:
             self._counting = False
             self._reset_idle()
             self._notify("Cancelled", "Recording did not start.")
+            if self.report:
+                self._end_report()
             return
         if not self._recording or self._recorder is None:
             self._reset_idle()
@@ -545,6 +607,13 @@ class TrayApp:
     def _recording_over(self, session_dir, count: int, title: str) -> None:
         """Everything that follows a recording, however it was stopped."""
         self._notify(title, f"{count} events saved to {session_dir}")
+        if self.report:
+            description = report_dialog.ask(count)
+            if description is None:
+                self._notify("Report cancelled", f"The recording is kept in {session_dir}.")
+                self._end_report()
+                return
+            self._description = description
         document_coming = self._maybe_auto_doc(session_dir, count)
         if not self.on_finish:
             return
@@ -557,10 +626,13 @@ class TrayApp:
     def _run_finish(self, session_dir: str, count: int, document: Optional[str]) -> None:
         """Start the finish action; a failure is told, never raised."""
         try:
-            finish.run(self.on_finish, session_dir, count, document, self.context)
+            finish.run(self.on_finish, session_dir, count, document, self.context,
+                       self._description)
         except finish.FinishActionError as exc:
             self._notify("Could not hand the recording over", str(exc),
                          QSystemTrayIcon.Warning)
+        if self.report:
+            self._end_report()
 
     def _reset_idle(self) -> None:
         self.tray.setIcon(self._icon(_IDLE))
@@ -678,7 +750,8 @@ class TrayApp:
                 out = generate_docx(
                     session_dir, out_path, template=template, rewrite=rewrite
                 )
-                self._doc_result = (True, str(out), True)
+                # a report's document goes to the finish action, not to the editor
+                self._doc_result = (True, str(out), not self.report)
             except Exception as exc:
                 self._doc_result = (False, str(exc), False)
 
@@ -758,7 +831,9 @@ class TrayApp:
                 self._recorder.discard_last_click()
             if self._recording or self._counting:
                 self.stop_recording()
-            else:
+            elif not self.report:
+                # a report is one recording: a click while its description is
+                # asked must not start another
                 self.start_recording()
 
     def quit(self) -> None:
@@ -811,6 +886,10 @@ class TrayApp:
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(prog="mc-tray", description="MultyCapture tray")
     finish.add_arguments(parser)
+    parser.add_argument(
+        "--report", action="store_true",
+        help="record one problem report for the --on-finish program, then quit",
+    )
     # Qt takes options of its own (-style, -platform …): leave them to it.
     args, qt_args = parser.parse_known_args(sys.argv[1:] if argv is None else argv)
 
@@ -822,13 +901,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     except finish.FinishActionError as exc:
         QMessageBox.critical(None, "MultyCapture", str(exc))
         return 2
+    if args.report and not args.on_finish:
+        QMessageBox.critical(None, "MultyCapture",
+                             "A report needs --on-finish: the program that sends it.")
+        return 2
 
     if not QSystemTrayIcon.isSystemTrayAvailable():
         QMessageBox.critical(None, "MultyCapture",
                              "No system tray is available on this system.")
         return 1
 
-    tray = TrayApp(on_finish=args.on_finish, context=context)  # noqa: F841 - kept alive by the event loop
+    tray = TrayApp(on_finish=args.on_finish, context=context,  # noqa: F841 - kept alive by the event loop
+                   report=args.report)
     return app.exec()
 
 

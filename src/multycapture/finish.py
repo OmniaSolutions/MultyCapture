@@ -79,8 +79,12 @@ def build_manifest(
     event_count: int,
     document: Optional[str | os.PathLike] = None,
     context: Optional[dict[str, Any]] = None,
+    description: str = "",
 ) -> dict[str, Any]:
-    """What the finish action is told about the recording; every path absolute."""
+    """What the finish action is told about the recording; every path absolute.
+
+    ``description`` is what the user wrote about the problem (``mc report``).
+    """
     session = Path(session_dir).resolve()
     return {
         "manifest_version": MANIFEST_VERSION,
@@ -95,6 +99,7 @@ def build_manifest(
         "document": str(Path(document).resolve()) if document else None,
         "log": str(logs.log_file()),
         "context": dict(context) if context else {},
+        "description": description or "",
     }
 
 
@@ -127,6 +132,7 @@ def run(
     event_count: int,
     document: Optional[str | os.PathLike] = None,
     context: Optional[dict[str, Any]] = None,
+    description: str = "",
 ) -> Path:
     """Write the manifest and start ``command`` with its path; return the path.
 
@@ -135,7 +141,7 @@ def run(
     handed to a shell. Raises :class:`FinishActionError` when it cannot start.
     """
     log = logs.get("finish")
-    manifest = build_manifest(session_dir, event_count, document, context)
+    manifest = build_manifest(session_dir, event_count, document, context, description)
     try:
         path = write_manifest(session_dir, manifest)
     except OSError as exc:
