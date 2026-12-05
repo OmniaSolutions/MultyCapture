@@ -14,10 +14,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, asdict
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 
-SCHEMA_VERSION = "0.1"
+# 0.2: optional ``element`` on every event, and ``capture_config.mode``.
+# 0.3: ``keys`` on a click's detail.
+# All additive; an older file reads back with them absent.
+SCHEMA_VERSION = "0.3"
 
 
 # --------------------------------------------------------------------------- #
@@ -52,6 +55,17 @@ class KeyboardMode(str, Enum):
     CONSOLIDATE = "consolidate"
     EVERY_KEY = "every_key"
     SHORTCUTS_ONLY = "shortcuts_only"
+
+
+class CaptureMode(str, Enum):
+    """What the recording is for.
+
+    ``documentation`` records what a written procedure needs. ``test`` also
+    records what a machine needs to repeat the session and check it: which
+    control each click landed on, read from the platform's accessibility API.
+    """
+    DOCUMENTATION = "documentation"
+    TEST = "test"
 
 
 # --------------------------------------------------------------------------- #
@@ -169,6 +183,102 @@ class MonitorInfo:
         )
 
 
+@dataclass
+class AncestorInfo:
+    """One container of a clicked element, as the accessibility API names it.
+
+    Only what identifies it: a selector built from the chain of these finds
+    the element again after the window has moved, where a point would not.
+    """
+    name: str
+    automation_id: str
+    control_type: str
+    class_name: str
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "automation_id": self.automation_id,
+            "control_type": self.control_type,
+            "class_name": self.class_name,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "AncestorInfo":
+        return cls(
+            name=d.get("name", ""),
+            automation_id=d.get("automation_id", ""),
+            control_type=d.get("control_type", ""),
+            class_name=d.get("class_name", ""),
+        )
+
+
+@dataclass
+class ElementInfo:
+    """The UI element under the pointer, as the accessibility API reports it.
+
+    Read at the moment of the click, before the application reacts, so it
+    names what was clicked rather than what replaced it. Every field is what
+    the API said, unedited: an empty ``name`` means the control has none.
+
+    ``control_type`` is the API's own name for the kind of control ("Button",
+    "TreeItem", "Pane" on Windows). ``runtime_id`` identifies the element only
+    while it exists; it is kept to tell two lookups of the same element apart
+    from two different ones, not to find it again later.
+
+    ``ancestors`` runs from the parent up to the top-level window, without the
+    desktop. ``ancestors_complete`` is false when the walk was cut short (time
+    budget, an error), so a short chain is never mistaken for a shallow one.
+
+    ``resume_walk`` is not data: set by a backend whose walk in the hook ran out
+    of time, it carries on from where it stopped, off the hook, before the
+    event is written. Never serialized.
+    """
+    source: str                    # which API answered: "uia"
+    name: str
+    automation_id: str
+    control_type: str
+    class_name: str
+    framework: str                 # "Win32", "WPF", "Qt", ... when the API says
+    pid: int
+    rect: Optional[Rect]
+    runtime_id: list[int] = field(default_factory=list)
+    ancestors: list[AncestorInfo] = field(default_factory=list)
+    ancestors_complete: bool = False
+    resume_walk: Optional[Callable[[], None]] = field(default=None, repr=False, compare=False)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "source": self.source,
+            "name": self.name,
+            "automation_id": self.automation_id,
+            "control_type": self.control_type,
+            "class_name": self.class_name,
+            "framework": self.framework,
+            "pid": self.pid,
+            "rect": self.rect.to_dict() if self.rect else None,
+            "runtime_id": list(self.runtime_id),
+            "ancestors": [a.to_dict() for a in self.ancestors],
+            "ancestors_complete": self.ancestors_complete,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "ElementInfo":
+        return cls(
+            source=d.get("source", ""),
+            name=d.get("name", ""),
+            automation_id=d.get("automation_id", ""),
+            control_type=d.get("control_type", ""),
+            class_name=d.get("class_name", ""),
+            framework=d.get("framework", ""),
+            pid=d.get("pid", 0),
+            rect=Rect.from_dict(d["rect"]) if d.get("rect") else None,
+            runtime_id=list(d.get("runtime_id", [])),
+            ancestors=[AncestorInfo.from_dict(a) for a in d.get("ancestors", [])],
+            ancestors_complete=d.get("ancestors_complete", False),
+        )
+
+
 # --------------------------------------------------------------------------- #
 # Event-detail variants
 # --------------------------------------------------------------------------- #
@@ -178,15 +288,24 @@ class MonitorInfo:
 
 @dataclass
 class ClickDetail:
+    """A mouse button press (or release, with ``capture_on`` = up).
+
+    ``keys`` are the keys held down at that moment: modifiers first, in the
+    fixed order ctrl, alt, shift, win, then any other key in the order it went
+    down, named as ``KeyDetail.key`` names it. Empty for a plain click and in
+    files older than schema 0.3.
+    """
     button: MouseButton
     action: MouseAction
     click_count: int = 1
+    keys: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "button": self.button.value,
             "action": self.action.value,
             "click_count": self.click_count,
+            "keys": list(self.keys),
         }
 
     @classmethod
@@ -195,6 +314,7 @@ class ClickDetail:
             button=MouseButton(d["button"]),
             action=MouseAction(d["action"]),
             click_count=d.get("click_count", 1),
+            keys=list(d.get("keys", [])),
         )
 
 
@@ -267,6 +387,7 @@ class Event:
     window: Optional[WindowInfo]
     mouse_rel: Optional[RelativePoint]
     detail: Any                    # one of the *Detail dataclasses above
+    element: Optional[ElementInfo] = None   # test mode only; None if unread
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -280,6 +401,7 @@ class Event:
             "window": self.window.to_dict() if self.window else None,
             "mouse_rel": self.mouse_rel.to_dict() if self.mouse_rel else None,
             "detail": self.detail.to_dict(),
+            "element": self.element.to_dict() if self.element else None,
         }
 
     @classmethod
@@ -296,6 +418,7 @@ class Event:
             window=WindowInfo.from_dict(d["window"]) if d.get("window") else None,
             mouse_rel=RelativePoint.from_dict(d["mouse_rel"]) if d.get("mouse_rel") else None,
             detail=_DETAIL_PARSERS[etype](d["detail"]),
+            element=ElementInfo.from_dict(d["element"]) if d.get("element") else None,
         )
 
 
@@ -310,6 +433,7 @@ class CaptureConfig:
     keyboard_mode: KeyboardMode = KeyboardMode.CONSOLIDATE
     typing_idle_flush_ms: int = 800
     capture_on: MouseAction = MouseAction.DOWN
+    mode: CaptureMode = CaptureMode.DOCUMENTATION
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -318,6 +442,7 @@ class CaptureConfig:
             "keyboard_mode": self.keyboard_mode.value,
             "typing_idle_flush_ms": self.typing_idle_flush_ms,
             "capture_on": self.capture_on.value,
+            "mode": self.mode.value,
         }
 
     @classmethod
@@ -328,6 +453,7 @@ class CaptureConfig:
             keyboard_mode=KeyboardMode(d.get("keyboard_mode", "consolidate")),
             typing_idle_flush_ms=d.get("typing_idle_flush_ms", 800),
             capture_on=MouseAction(d.get("capture_on", "down")),
+            mode=CaptureMode(d.get("mode", "documentation")),
         )
 
 

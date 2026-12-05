@@ -10,6 +10,10 @@ Only three capabilities are per-OS:
 2. Monitor enumeration — geometry, primary flag, scale factor.
 3. Active-window info  — title, process, pid, rect.
 
+and, optionally, a fourth that only a test recording asks for:
+
+4. Element under a point — what the accessibility API says was clicked.
+
 Screenshots (``mss``) and global input hooks (``pynput``) are cross-platform and
 handled by shared recorder code, not by the backend.
 """
@@ -19,7 +23,7 @@ from __future__ import annotations
 import abc
 from typing import Optional
 
-from ..model import MonitorInfo, WindowInfo
+from ..model import ElementInfo, MonitorInfo, WindowInfo
 
 
 class PlatformError(RuntimeError):
@@ -51,6 +55,23 @@ class PlatformBackend(abc.ABC):
     @abc.abstractmethod
     def get_active_window(self) -> Optional[WindowInfo]:
         """Return the current foreground window, or ``None`` if none resolvable."""
+
+    def prepare_element_lookup(self) -> None:
+        """Pay the one-off cost of :meth:`element_at` before the first click.
+
+        Called once when a test recording starts, from the thread that starts
+        it. A no-op on backends that cannot look elements up.
+        """
+
+    def element_at(self, x: int, y: int) -> Optional[ElementInfo]:
+        """The UI element at screen point (x, y), with its ancestors, or ``None``.
+
+        Called from the input hook, while the click is held back from the
+        application, so it must be fast and must never raise: ``None`` means
+        "not known", and the click is recorded without it. The default knows
+        nothing.
+        """
+        return None
 
     def monitor_index_at(self, x: int, y: int) -> int:
         """Index of the monitor containing point (x, y); 0 if none matches.

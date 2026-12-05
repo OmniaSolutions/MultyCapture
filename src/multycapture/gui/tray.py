@@ -1,7 +1,8 @@
 """PySide6 system-tray control for MultyCapture.
 
 A tray icon drives recording: Start (after a configurable countdown), Stop, choose
-the start delay, generate a .docx, and quit. The icon colour reflects state — idle
+the start delay and what the recording is for (documentation or test), generate
+a .docx, and quit. The icon colour reflects state — idle
 (blue), counting down (amber, with the seconds remaining drawn on it), and
 recording (red) — the application's camera mark, tinted; see .tray_icon.
 
@@ -12,6 +13,10 @@ when it is done:
   — on by default, switched off with "Generate .docx when recording stops";
 * on demand via "Generate .docx…", which asks where to put the file first and
   only then builds it.
+
+When a finish action is given (``--on-finish``, see :mod:`..finish`), the
+program is started once the recording is over: after the automatic document,
+with its path, or at once when there is none.
 
 Both routes answer the template question the same way: the "Template" submenu
 either names the .docx to build on (or an explicit blank document), in which
@@ -24,6 +29,7 @@ with the Qt event loop: the tray just calls ``start()`` / ``stop()`` and polls
 
 from __future__ import annotations
 
+import argparse
 import os
 import subprocess
 import sys
@@ -38,10 +44,11 @@ from PySide6.QtWidgets import (
     QApplication, QFileDialog, QInputDialog, QMenu, QMessageBox, QSystemTrayIcon,
 )
 
-from .. import ai, logs, paths, templates
+from .. import ai, finish, logs, paths, templates
 from ..ai import credentials, providers
 from ..ai import rewrite as ai_rewrite
 from ..capture import Recorder, SessionReader
+from ..model import CaptureConfig, CaptureMode
 from . import ai_dialog, notify, tray_icon
 from .template_dialog import ask as ask_template
 
@@ -59,6 +66,9 @@ _DEFAULT_DELAY = 5
 # Build and open a document as soon as a recording stops, unless switched off.
 _DEFAULT_AUTO_DOC = True
 
+# Recording modes offered in the menu, stored under "capture_mode".
+_MODE_LABELS = {CaptureMode.DOCUMENTATION: "Documentation", CaptureMode.TEST: "Test"}
+
 # Template selection modes, stored under "template_mode".
 _ASK = "ask"      # put the question to the user each time (the default)
 _BLANK = "blank"  # always start from an empty document, never ask
@@ -70,13 +80,30 @@ _RECORDING = "#ef4444"  # red
 
 
 class TrayApp:
-    def __init__(self, root: Optional[str] = None) -> None:
+    def __init__(
+        self,
+        root: Optional[str] = None,
+        on_finish: Optional[str] = None,
+        context: Optional[dict] = None,
+    ) -> None:
         # Resolved here rather than as a default argument so tests can point it
         # somewhere else without the module-import-time value getting baked in.
         self.root = root if root is not None else str(paths.captures_dir())
+        # The program a finished recording is handed to, and what it is told
+        # besides the recording itself; given on the command line, not stored.
+        self.on_finish = on_finish
+        self.context = context or {}
+        # (session dir, event count) waiting for its document to be built
+        self._finish_pending: Optional[tuple[str, int]] = None
         self.settings = QSettings("MultyCapture", "MultyCapture")
         self.start_delay = int(self.settings.value("start_delay", _DEFAULT_DELAY))
         self.auto_doc = self.settings.value("auto_doc", _DEFAULT_AUTO_DOC, type=bool)
+        # What a recording is for; a test recording also names the clicked
+        # control. An unknown stored value (a later version's mode) falls back.
+        try:
+            self.capture_mode = CaptureMode(self.settings.value("capture_mode", CaptureMode.DOCUMENTATION.value))
+        except ValueError:
+            self.capture_mode = CaptureMode.DOCUMENTATION
         # Which .docx to build on. "ask" (the default) means put the question to
         # the user every time; the other two answer it in advance.
         self.template_mode = self.settings.value("template_mode", _ASK) or _ASK
@@ -159,6 +186,20 @@ class TrayApp:
         self.delay_menu.addAction(self.act_custom_delay)
         self._refresh_delay_checks()
 
+        # Fixed for the whole session (it is written into session.json), so
+        # the submenu is disabled from Start until the recording is over.
+        self.mode_menu = self.menu.addMenu("Recording mode")
+        self._mode_group = QActionGroup(self.menu)
+        self._mode_group.setExclusive(True)
+        self._mode_actions: dict[CaptureMode, QAction] = {}
+        for mode, label in _MODE_LABELS.items():
+            act = QAction(label, self.menu, checkable=True)
+            act.triggered.connect(lambda _=False, m=mode: self.set_capture_mode(m))
+            self._mode_group.addAction(act)
+            self.mode_menu.addAction(act)
+            self._mode_actions[mode] = act
+        self._refresh_mode_checks()
+
         self.menu.addSeparator()
 
         self.act_doc = QAction("Generate .docx…", self.menu)
@@ -235,6 +276,16 @@ class TrayApp:
         )
         if ok:
             self.set_delay(value)
+
+    def _refresh_mode_checks(self) -> None:
+        for mode, act in self._mode_actions.items():
+            act.setChecked(mode == self.capture_mode)
+        self.mode_menu.setTitle(f"Recording mode ({_MODE_LABELS[self.capture_mode]})")
+
+    def set_capture_mode(self, mode: CaptureMode) -> None:
+        self.capture_mode = CaptureMode(mode)
+        self.settings.setValue("capture_mode", self.capture_mode.value)
+        self._refresh_mode_checks()
 
     def set_auto_doc(self, on: bool) -> None:
         self.auto_doc = bool(on)
@@ -430,6 +481,7 @@ class TrayApp:
             return
         self.act_start.setEnabled(False)
         self.act_stop.setEnabled(True)
+        self.mode_menu.setEnabled(False)
         if self.start_delay <= 0:
             self._begin()
             return
@@ -457,7 +509,7 @@ class TrayApp:
 
     def _begin(self) -> None:
         try:
-            self._recorder = Recorder(root=self.root)
+            self._recorder = Recorder(root=self.root, config=CaptureConfig(mode=self.capture_mode))
             self._recorder.start()
         except Exception as exc:  # platform error, etc.
             self._recording = False
@@ -488,14 +540,34 @@ class TrayApp:
         self._recorder.stop()
         self._recording = False
         self._reset_idle()
-        self._notify("Recording stopped", f"{count} events saved to {session_dir}")
-        self._maybe_auto_doc(session_dir, count)
+        self._recording_over(session_dir, count, "Recording stopped")
+
+    def _recording_over(self, session_dir, count: int, title: str) -> None:
+        """Everything that follows a recording, however it was stopped."""
+        self._notify(title, f"{count} events saved to {session_dir}")
+        document_coming = self._maybe_auto_doc(session_dir, count)
+        if not self.on_finish:
+            return
+        if document_coming:
+            # handed over by _check_doc_result, with the document
+            self._finish_pending = (str(session_dir), count)
+        else:
+            self._run_finish(str(session_dir), count, None)
+
+    def _run_finish(self, session_dir: str, count: int, document: Optional[str]) -> None:
+        """Start the finish action; a failure is told, never raised."""
+        try:
+            finish.run(self.on_finish, session_dir, count, document, self.context)
+        except finish.FinishActionError as exc:
+            self._notify("Could not hand the recording over", str(exc),
+                         QSystemTrayIcon.Warning)
 
     def _reset_idle(self) -> None:
         self.tray.setIcon(self._icon(_IDLE))
         self.tray.setToolTip("MultyCapture — idle")
         self.act_start.setEnabled(True)
         self.act_stop.setEnabled(False)
+        self.mode_menu.setEnabled(True)
 
     def _suspend_capture(self) -> None:
         if self._recording and self._recorder is not None:
@@ -526,9 +598,7 @@ class TrayApp:
             session_dir = self._recorder.session_dir
             self._recording = False
             self._reset_idle()
-            self._notify("Recording stopped (hotkey)",
-                         f"{count} events saved to {session_dir}")
-            self._maybe_auto_doc(session_dir, count)
+            self._recording_over(session_dir, count, "Recording stopped (hotkey)")
         self._check_doc_result()
 
     # ------------------------------------------------------------------ #
@@ -570,33 +640,36 @@ class TrayApp:
         out = Path(folder) / f"{session_dir.name}.docx"
         self._start_doc_job(str(session_dir), str(out), template, rewrite)
 
-    def _maybe_auto_doc(self, session_dir, count: int) -> None:
-        """Generate and open a document for a just-finished recording."""
+    def _maybe_auto_doc(self, session_dir, count: int) -> bool:
+        """Generate and open a document for a just-finished recording.
+
+        Returns whether a document is on its way.
+        """
         if not self.auto_doc:
-            return
+            return False
         if count <= 0:
             # nothing was captured; an empty document is worse than none
             self._notify("Nothing captured", "No events recorded, so no document.")
-            return
+            return False
         proceed, template = self._resolve_template()
         if not proceed:
-            return  # cancelled at the template step
+            return False  # cancelled at the template step
         proceed, rewrite = self._resolve_rewrite(str(session_dir))
         if not proceed:
-            return  # cancelled at the wording step
-        self._start_doc_job(str(session_dir), None, template, rewrite)
+            return False  # cancelled at the wording step
+        return self._start_doc_job(str(session_dir), None, template, rewrite)
 
     def _start_doc_job(
         self, session_dir: str, out_path: Optional[str],
         template: Optional[str] = None, rewrite=None,
-    ) -> None:
-        """Build a .docx on a worker thread.
+    ) -> bool:
+        """Build a .docx on a worker thread; return whether it started.
 
         ``out_path`` of ``None`` sends it to the user's documents folder.
         """
         if self._doc_thread and self._doc_thread.is_alive():
             self._notify("Please wait", "A document is already being generated.")
-            return
+            return False
         self._notify("Generating .docx", "This can take a moment…")
 
         def worker():
@@ -611,6 +684,7 @@ class TrayApp:
 
         self._doc_thread = threading.Thread(target=worker, daemon=True)
         self._doc_thread.start()
+        return True
 
     def _check_doc_result(self) -> None:
         if self._doc_result is None:
@@ -629,6 +703,12 @@ class TrayApp:
                 self._open_in_editor(payload)
         else:
             self._notify("Generation failed", payload, QSystemTrayIcon.Critical)
+        if self._finish_pending is not None:
+            # The finish action waited for this document; without it, the
+            # recording is still worth handing over.
+            session_dir, count = self._finish_pending
+            self._finish_pending = None
+            self._run_finish(session_dir, count, payload if ok else None)
 
     def _open_in_editor(self, path: str) -> None:
         """Hand the file to whatever the desktop uses for .docx."""
@@ -728,16 +808,27 @@ class TrayApp:
         return tray_icon.build(color, text)
 
 
-def main() -> int:
-    app = QApplication.instance() or QApplication([])
+def main(argv: Optional[list[str]] = None) -> int:
+    parser = argparse.ArgumentParser(prog="mc-tray", description="MultyCapture tray")
+    finish.add_arguments(parser)
+    # Qt takes options of its own (-style, -platform …): leave them to it.
+    args, qt_args = parser.parse_known_args(sys.argv[1:] if argv is None else argv)
+
+    app = QApplication.instance() or QApplication([sys.argv[0], *qt_args])
     app.setQuitOnLastWindowClosed(False)  # tray-only app, no windows
+
+    try:
+        context = finish.read_context(args.context) if args.context else None
+    except finish.FinishActionError as exc:
+        QMessageBox.critical(None, "MultyCapture", str(exc))
+        return 2
 
     if not QSystemTrayIcon.isSystemTrayAvailable():
         QMessageBox.critical(None, "MultyCapture",
                              "No system tray is available on this system.")
         return 1
 
-    tray = TrayApp()  # noqa: F841 - kept alive by the event loop
+    tray = TrayApp(on_finish=args.on_finish, context=context)  # noqa: F841 - kept alive by the event loop
     return app.exec()
 
 

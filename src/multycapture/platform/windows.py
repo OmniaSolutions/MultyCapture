@@ -6,8 +6,9 @@ import ctypes
 from ctypes import wintypes
 from typing import Optional
 
-from ..model import MonitorInfo, Rect, WindowInfo
+from ..model import ElementInfo, MonitorInfo, Rect, WindowInfo
 from .base import PlatformBackend
+from .windows_uia import UiaLookup
 
 user32 = ctypes.windll.user32
 kernel32 = ctypes.windll.kernel32
@@ -25,6 +26,18 @@ MONITORINFOF_PRIMARY = 0x1
 
 class WindowsBackend(PlatformBackend):
     name = "windows"
+
+    def __init__(self) -> None:
+        self._uia = UiaLookup()
+
+    # ------------------------------------------------------------------ #
+    # Element under a point (test recordings only)
+    # ------------------------------------------------------------------ #
+    def prepare_element_lookup(self) -> None:
+        self._uia.prepare()
+
+    def element_at(self, x: int, y: int) -> Optional[ElementInfo]:
+        return self._uia.element_at(x, y)
 
     # ------------------------------------------------------------------ #
     # DPI

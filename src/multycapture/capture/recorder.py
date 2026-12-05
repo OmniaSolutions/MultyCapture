@@ -9,8 +9,14 @@ Threading model
 ``pynput`` delivers mouse and keyboard callbacks on their own listener threads.
 Every mutation of recorder state and every write goes through ``self._lock`` so
 the two listener threads plus the idle-flush timer never interleave. Screenshots
-are grabbed inside the lock; ``mss`` grabs are sub-10ms so this is fine and keeps
-event ordering strictly correct.
+are grabbed inside the lock, which keeps event ordering strictly correct.
+
+On Windows those callbacks run inside the low-level hook procedure, and a hook
+that takes longer than a second is removed without notice. So the hook does
+only what must happen before the application sees the input: the active
+window, the screen grab (62-206 ms on a VM, not the sub-10 ms once assumed) and,
+in a test recording, the element. Encoding and saving the PNG (214-334 ms
+there) and writing the line happen on the session writer's thread.
 
 Keyboard consolidation
 ----------------------
@@ -35,9 +41,9 @@ from pynput import mouse, keyboard
 
 from .. import __version__, paths
 from ..model import (
-    CaptureConfig, ClickDetail, Event, EventType, KeyboardMode, KeyDetail,
-    MonitorInfo, MouseAction, MouseButton, Point, Rect, RelativePoint,
-    ScrollDetail, Session, ShotScope, TypeDetail, WindowInfo,
+    CaptureConfig, CaptureMode, ClickDetail, ElementInfo, Event, EventType,
+    KeyboardMode, KeyDetail, MonitorInfo, MouseAction, MouseButton, Point, Rect,
+    RelativePoint, ScrollDetail, Session, ShotScope, TypeDetail, WindowInfo,
 )
 from ..platform import PlatformBackend, get_backend
 from .grabber import MssGrabber, ScreenGrabber
@@ -96,6 +102,10 @@ class Recorder:
 
         # modifier state (guarded by _lock)
         self._mods: set[str] = set()
+        # other keys held down, canonical key -> name, in press order (guarded
+        # by _lock). Autorepeat sends more presses and one release, so a key
+        # held for a second is here once.
+        self._held: dict = {}
 
         # stop hotkey (built in start(); fed via pynput's canonical() machinery)
         self._hotkey: Optional[keyboard.HotKey] = None
@@ -109,6 +119,10 @@ class Recorder:
     # ------------------------------------------------------------------ #
     def start(self) -> SessionWriter:
         self.backend.set_high_dpi_awareness()
+        if self.config.mode == CaptureMode.TEST:
+            # About a second on Windows, paid here rather than inside the input
+            # hook at the first click (see platform.windows_uia).
+            self.backend.prepare_element_lookup()
         self._monitors = self.backend.enumerate_monitors()
         self._start_mono = time.monotonic()
 
@@ -238,6 +252,11 @@ class Recorder:
         else, or the click was never recorded, the user's own last action must
         not be the thing that disappears.
         """
+        # The click may still be on the writer thread. Wait for it here, not
+        # under the lock, where a click arriving meanwhile would wait too.
+        writer = self._writer
+        if writer is not None:
+            writer.flush()
         with self._lock:
             if self._writer is None or self._stopping:
                 return False
@@ -264,12 +283,44 @@ class Recorder:
         with self._lock:
             if self._stopping or self._suspended:
                 return
+            # First, while the click is still held back from the application:
+            # flushing pending typing takes a screenshot, and the element must
+            # be the one the user clicked, not whatever replaced it.
+            element = self._element_at(int(x), int(y))
+            keys = self._ordered_mods() + list(self._held.values())
+            self._unbuffer_held_keys()
             self._flush_pending()
             self._emit(
                 EventType.CLICK,
-                ClickDetail(btn, action, 1),
+                ClickDetail(btn, action, 1, keys),
                 Point(int(x), int(y)),
+                element=element,
             )
+
+    def _unbuffer_held_keys(self) -> None:
+        """Take a key still held at a click off the end of the pending text.
+
+        It belongs to the click ("B+click"), not to a "Type" step before it.
+        Autorepeat may have buffered it several times; all of them go.
+        """
+        if self._pending_kind != "type":
+            return
+        chars = {" " if name == "space" else name for name in self._held.values()}
+        text = self._pending_text
+        while text and text[-1].lower() in chars:
+            text.pop()
+        if not text:
+            self._pending_kind = None
+            self._cancel_idle_timer()
+
+    def _element_at(self, x: int, y: int) -> Optional[ElementInfo]:
+        """The clicked element, in a test recording; ``None`` otherwise."""
+        if self.config.mode != CaptureMode.TEST:
+            return None
+        try:
+            return self.backend.element_at(x, y)
+        except Exception:
+            return None     # a click without its element is still a click
 
     def _on_scroll(self, x: int, y: int, dx: int, dy: int) -> None:
         with self._lock:
@@ -304,6 +355,7 @@ class Recorder:
             if mod is not None:
                 self._mods.add(mod)
                 return      # tracked even while suspended, so combos stay right
+            self._held.setdefault(self._canonical(key), self._key_name(key))
 
             if self._suspended:
                 return
@@ -344,6 +396,8 @@ class Recorder:
             mod = self._modifier_name(key)
             if mod is not None:
                 self._mods.discard(mod)
+            else:
+                self._held.pop(self._canonical(key), None)
 
     # ------------------------------------------------------------------ #
     # pending buffer
@@ -385,7 +439,13 @@ class Recorder:
     # ------------------------------------------------------------------ #
     # emit one event (screenshot + context + write). Caller holds the lock.
     # ------------------------------------------------------------------ #
-    def _emit(self, etype: EventType, detail, point: Point) -> None:
+    def _emit(
+        self,
+        etype: EventType,
+        detail,
+        point: Point,
+        element: Optional[ElementInfo] = None,
+    ) -> None:
         assert self._writer is not None
         window = self.backend.get_active_window()
         if self._is_own_window(window):
@@ -394,26 +454,34 @@ class Recorder:
         monitor_idx = self._monitor_index_at(point)
         region = self._region_for(point, window, monitor_idx)
 
-        shot_rel: Optional[str] = None
+        # The grab stays here, in the hook: it has to show the screen before the
+        # application reacts. Encoding and saving it happen on the writer thread.
         try:
             image = self.grabber.grab(region)
-            shot_rel = self._writer.save_shot(image, seq)
         except Exception:
-            shot_rel = None  # record the event even if the grab failed
+            image = None  # record the event even if the grab failed
 
         event = Event(
             seq=seq,
             t=time.monotonic() - self._start_mono,
             ts=datetime.datetime.now().isoformat(),
             type=etype,
-            screenshot=shot_rel,
+            screenshot=None,      # set by the writer once the PNG is saved
             mouse=point,
             monitor=monitor_idx,
             window=window,
             mouse_rel=self._relative(point, window),
             detail=detail,
+            element=element,
         )
-        self._writer.append_event(event)
+        self._writer.submit(event, image, before_write=self._finish_element)
+
+    @staticmethod
+    def _finish_element(event: Event) -> None:
+        """On the writer thread: complete an ancestor chain the hook cut short."""
+        element = event.element
+        if element is not None and element.resume_walk is not None:
+            element.resume_walk()
 
     def _is_own_window(self, window: Optional[WindowInfo]) -> bool:
         """True if this window is MultyCapture's own.
@@ -531,6 +599,20 @@ class Recorder:
                 return str(vk - 96)
             return f"vk_{vk}"
         return "unknown"
+
+    def _canonical(self, key):
+        """The same value for a key's press and its release.
+
+        A letter's char changes with Shift ("B" down, "b" up); pynput's
+        canonical() undoes that, and on Windows maps by scan code.
+        """
+        if self._kbd_listener is not None:
+            try:
+                key = self._kbd_listener.canonical(key)
+            except Exception:
+                pass
+        char = getattr(key, "char", None)
+        return ("char", char.lower()) if char else ("key", repr(key))
 
     def _ordered_mods(self) -> list[str]:
         order = ["ctrl", "alt", "shift", "win"]

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from ..model import Event, EventType, Session
-from .steps import app_label, pretty_combo
+from .steps import app_label, click_verb, pretty_combo
 
 # Keys that are navigation-only; dropped when pressed without a shortcut modifier.
 _NAV_KEYS = {
@@ -121,16 +121,17 @@ def condense(
 
         elif e.type == EventType.CLICK:
             btn = e.detail.button
+            keys = e.detail.keys
             j = i
             while (j < n and ev[j].type == EventType.CLICK
-                   and ev[j].detail.button == btn
+                   and ev[j].detail.button == btn and ev[j].detail.keys == keys
                    and _same_window(ev[j], e) and _near(ev[j], e)):
                 j += 1
             rep = ev[i]  # first shot shows the target before the UI reacts
             cnt = j - i
             steps.append(_mk(
                 steps, rep,
-                _click_text(btn.value, cnt, rep, labels.get(rep.seq)),
+                _click_text(btn.value, cnt, rep, labels.get(rep.seq), keys),
                 cnt, ev[i:j],
             ))
             i = j
@@ -168,20 +169,16 @@ def raw_steps(
 
 
 def _click_text(
-    button: str, cnt: int, rep: Event, label: Optional[str] = None
+    button: str, cnt: int, rep: Event, label: Optional[str] = None,
+    keys: Optional[list[str]] = None,
 ) -> str:
     from .labels import quoted
 
     target = quoted(label)  # what was clicked; empty when OCR found nothing
     in_app = _in_app(rep)
-    if button == "left":
-        if cnt == 2:
-            return f"Double-click{target}{in_app}."
-        if cnt > 2:
-            return f"Click{target}{in_app} ({cnt}×)."
-        return f"Click{target}{in_app}."
-    verb = {"right": "Right-click", "middle": "Middle-click"}.get(button, "Click")
-    times = f" ({cnt}×)" if cnt > 1 else ""
+    verb = click_verb(button, keys or [], cnt)
+    double = button == "left" and cnt == 2
+    times = f" ({cnt}×)" if cnt > 1 and not double else ""
     return f"{verb}{target}{in_app}{times}."
 
 

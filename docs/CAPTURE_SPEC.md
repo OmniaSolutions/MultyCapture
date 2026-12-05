@@ -104,11 +104,14 @@ captures/
       000001.png
       000002.png
       ...
+    finish.json         # only with a finish action, written when it is started (§10)
 ```
 
-`events.jsonl` is **JSON Lines**: each event is appended as a single line the
-moment it is recorded. This is crash-safe (a kill mid-session loses at most the
-in-flight event), streamable, and diff-friendly. Screenshots are referenced by
+`events.jsonl` is **JSON Lines**: each event is appended as a single line once
+its screenshot is saved, in recording order, by a writer thread that runs a
+fraction of a second behind the input. This is crash-safe (a kill mid-session
+loses only the events still queued, normally the last one), streamable, and
+diff-friendly. Screenshots are referenced by
 relative path and never inlined.
 
 One exception to append-only: the **most recent** line may be taken back, along
@@ -137,7 +140,8 @@ a line boundary: a reader never sees a partial record.
     "image_format": "png",
     "keyboard_mode": "consolidate",   // consolidate | every_key | shortcuts_only
     "typing_idle_flush_ms": 800,
-    "capture_on": "mouse_down"        // mouse_down | mouse_up
+    "capture_on": "mouse_down",       // mouse_down | mouse_up
+    "mode": "documentation"           // documentation | test  (absent before schema 0.2)
   },
   "ended_at": null,                    // filled on clean stop
   "event_count": 0                     // filled on clean stop
@@ -171,7 +175,9 @@ Common envelope for every event:
     "nx": 0.69, "ny": 0.63             // normalized 0..1 within window (resolution-independent)
   },
 
-  "detail": { /* type-specific, see below */ }
+  "detail": { /* type-specific, see below */ },
+
+  "element": null                       // test mode, clicks only; see 7.1
 }
 ```
 
@@ -179,10 +185,14 @@ Common envelope for every event:
 
 ```jsonc
 // click
-"detail": { "button": "left", "action": "down", "click_count": 1 }
+"detail": { "button": "left", "action": "down", "click_count": 1, "keys": ["ctrl"] }
 // button: left | right | middle
 // action: down | up
 // click_count: 1 (single) | 2 (double)
+// keys (schema 0.3): keys held down at the click. Modifiers first, always in the
+//   order ctrl, alt, shift, win; then any other key in the order it went down,
+//   named like key.key ("b", "space"). A key repeated by autorepeat appears once.
+//   [] for a plain click; absent in older files, read as [].
 
 // scroll
 "detail": { "dx": 0, "dy": -3 }        // wheel deltas; negative dy = scroll down
@@ -196,6 +206,44 @@ Common envelope for every event:
 // modifiers: subset of ["ctrl","alt","shift","win"] (ordered as listed)
 // combo: normalized human-readable shortcut string
 ```
+
+### 7.1 element (schema 0.2, test recordings)
+
+In a recording made with `capture_config.mode = "test"`, every `click` event
+carries the UI element under the pointer, as the platform's accessibility API
+reported it at mouse-down, before the application reacted:
+
+```jsonc
+"element": {
+  "source": "uia",                      // which API answered (Windows: UI Automation)
+  "name": "Collegamenti",               // the control's accessible name; "" if it has none
+  "automation_id": "AppEditLinksCmd",   // the application's id for it; "" if none
+  "control_type": "Button",             // the API's own name for the kind of control
+  "class_name": "Button",
+  "framework": "Win32",                 // UI framework, when the API says
+  "pid": 3056,                          // may differ from window.pid (hosted UI)
+  "rect": { "x": 10, "y": 10, "width": 80, "height": 24 },
+  "runtime_id": [42, 3056, 7],          // identity while the element exists; not a locator
+  "ancestors": [                        // parent first, up to the top-level window; no desktop
+    { "name": "Barra multifunzione", "automation_id": "Ribbon", "control_type": "Pane", "class_name": "" },
+    { "name": "Autodesk Inventor Professional 2025", "automation_id": "", "control_type": "Window", "class_name": "Afx:..." }
+  ],
+  "ancestors_complete": true            // false: the walk was cut short (time budget, error)
+}
+```
+
+`ancestors` is read in UIA's control view, starting at the same moment as the
+element: a click often closes the window it lands in, and afterwards the chain
+can no longer be read. The walk in the input hook stops starting calls after
+50 ms and carries on, before the line is written, for up to one more second.
+A chain that still did not reach the top-level window (time, an error, the
+window gone by then) has `ancestors_complete: false`, as does an element
+written without the key. The ancestor values in the example are illustrative, not captured.
+
+`element` is `null` on every other event type, in documentation recordings,
+on platforms without a lookup (Linux, for now), and whenever the lookup failed
+or timed out — the click itself is always recorded. Fields are what the API
+said, unedited. A reader of schema 0.1 files sees no `element` key at all.
 
 ## 8. Invariants
 
@@ -212,3 +260,38 @@ Common envelope for every event:
 Screencast rendering, step de-duplication, annotation, and doc generation all read
 this event stream and are specified separately. This document governs only how raw
 capture data is produced and stored.
+
+## 10. The finish action (finish.json)
+
+With `--on-finish PROGRAM` (tray, `mc tray`, `mc record`), MultyCapture writes
+`finish.json` into the session folder once the recording is over and starts
+`PROGRAM` with the file's path as its only argument (`argv[1]`). The tray does
+it after the automatic document, whether that succeeded or not; at once when no
+document is built (switched off, cancelled, or an empty recording). It is
+started detached: MultyCapture does not wait for it, and a program that cannot
+be started is reported to the user, never retried.
+
+```jsonc
+{
+  "manifest_version": 1,                 // raised only when a field changes meaning or goes
+  "app": "MultyCapture",
+  "app_version": "2026.1.1",
+  "finished_at": "2026-12-05T15:02:11.481002",   // ISO-8601, local
+  "session_dir": "/home/u/.local/share/MultyCapture/captures/session_20261205_150102",
+  "session_json": ".../session_20261205_150102/session.json",
+  "events_jsonl": ".../session_20261205_150102/events.jsonl",
+  "shots_dir": ".../session_20261205_150102/shots",
+  "event_count": 12,                     // may be 0: the program decides what to do then
+  "document": "/home/u/Documents/MultyCapture/session_20261205_150102.docx",  // or null
+  "log": "/home/u/.local/share/MultyCapture/logs/multycapture.log",
+  "context": { }                          // the --context object, as given; {} without one
+}
+```
+
+- Every path is absolute.
+- `document` is `null` when no document was built or building it failed.
+- `context` is never read by MultyCapture. Whoever starts it puts there what the
+  program needs (product, version, the error being reported); a `--context`
+  file that is not a JSON object stops MultyCapture before it records anything.
+- A new field may appear without `manifest_version` changing: a program must
+  ignore the fields it does not know.

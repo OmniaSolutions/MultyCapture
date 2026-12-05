@@ -10,15 +10,24 @@ Layout produced::
 The writer owns the ``seq`` counter and screenshot filenames so they always stay
 in lock-step. It is deliberately dumb: it does not know how events are produced,
 only how they are persisted.
+
+The recorder hands events over with :meth:`SessionWriter.submit`, from inside
+the input hook, and a thread of the writer's own encodes the PNG and appends the
+line. Saving a screenshot took 214-334 ms on a VM, and Windows silently removes
+a low-level hook that takes more than a second. Lines are written in submission
+order; :meth:`SessionWriter.flush` waits for everything submitted so far.
 """
 
 from __future__ import annotations
 
 import json
 import os
+import queue
+import threading
 from pathlib import Path
-from typing import Optional, TYPE_CHECKING
+from typing import Callable, Optional, TYPE_CHECKING
 
+from .. import logs
 from ..model import Event, Session
 
 if TYPE_CHECKING:
@@ -38,6 +47,8 @@ class SessionWriter:
         self._bytes_written = 0
         self._last_line_bytes = 0
         self._last_event: Optional[Event] = None
+        self._queue: queue.Queue = queue.Queue()
+        self._worker: Optional[threading.Thread] = None
 
     # ------------------------------------------------------------------ #
     # lifecycle
@@ -52,9 +63,17 @@ class SessionWriter:
         # else's events the first time one of ours was taken back.
         self._bytes_written = events.stat().st_size if events.exists() else 0
         self._events_fh = open(events, "a", encoding="utf-8", buffering=1)
+        self._worker = threading.Thread(
+            target=self._drain, name="multycapture-writer", daemon=True
+        )
+        self._worker.start()
         return self
 
     def close(self) -> None:
+        if self._worker is not None:
+            self._queue.put(None)           # after everything already submitted
+            self._worker.join()
+            self._worker = None
         if self._events_fh is not None:
             self._events_fh.flush()
             os.fsync(self._events_fh.fileno())
@@ -86,6 +105,50 @@ class SessionWriter:
         image.save(path, format="PNG")
         return f"shots/{path.name}"
 
+    def submit(
+        self,
+        event: Event,
+        image: Optional["Image"] = None,
+        before_write: Optional[Callable[[Event], None]] = None,
+    ) -> None:
+        """Persist ``event`` on the writer thread; return at once.
+
+        ``image`` becomes the event's screenshot; if saving it fails the event
+        is still written, with ``screenshot`` null. ``before_write`` runs on the
+        writer thread first, for work that can finish the event but must not
+        hold up the hook.
+        """
+        self._queue.put((event, image, before_write))
+
+    def flush(self) -> None:
+        """Block until every submitted event is on disk."""
+        if self._worker is not None:
+            self._queue.join()
+
+    def _drain(self) -> None:
+        while True:
+            item = self._queue.get()
+            try:
+                if item is None:
+                    return
+                event, image, before_write = item
+                if before_write is not None:
+                    try:
+                        before_write(event)
+                    except Exception:
+                        logs.get("capture").exception("finishing event %d failed", event.seq)
+                if image is not None:
+                    try:
+                        event.screenshot = self.save_shot(image, event.seq)
+                    except Exception:
+                        event.screenshot = None     # the event is recorded anyway
+                self.append_event(event)
+            except Exception:
+                # One lost event, logged; a dead worker would lose all the rest.
+                logs.get("capture").exception("writing an event failed")
+            finally:
+                self._queue.task_done()
+
     def append_event(self, event: Event) -> None:
         """Append one event as a JSON line and update the running count."""
         assert self._events_fh is not None, "SessionWriter not open"
@@ -98,7 +161,10 @@ class SessionWriter:
 
     @property
     def last_event(self) -> Optional[Event]:
-        """The most recent event, while it can still be taken back."""
+        """The most recent event written, while it can still be taken back.
+
+        One still on the writer thread is not here yet: :meth:`flush` first.
+        """
         return self._last_event
 
     def discard_last_event(self) -> Optional[Event]:
@@ -112,6 +178,7 @@ class SessionWriter:
         The sequence number is released too, so the next event takes it and the
         numbering stays contiguous with the screenshot filenames.
         """
+        self.flush()
         if self._last_event is None or self._events_fh is None:
             return None
         event = self._last_event

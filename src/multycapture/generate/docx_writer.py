@@ -223,10 +223,12 @@ def _add_screenshot(
 
     point = None
     marker = None
+    keys: list[str] = []
     if annotate and steps.is_pointed(event):
         origin = steps.shot_origin(session, event)
         point = (event.mouse.x - origin.x, event.mouse.y - origin.y)
         marker = steps.pointer_marker(event)
+        keys = steps.pointer_keys(event)
 
     with Image.open(path) as im:
         im.load()
@@ -235,7 +237,9 @@ def _add_screenshot(
             px = min(max(point[0], 0), im.width - 1)
             py = min(max(point[1], 0), im.height - 1)
             point = (px, py)
-        buf = prepare_for_doc(im, point=point, max_width=max_width, marker=marker)
+        buf = prepare_for_doc(
+            im, point=point, max_width=max_width, marker=marker, keys=keys,
+        )
 
     para = doc.add_paragraph()
     para.alignment = WD_ALIGN_PARAGRAPH.CENTER

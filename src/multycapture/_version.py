@@ -17,6 +17,11 @@ someone forgot.
 
 To release: change the line below, then tag v<that number>. CI compares the two
 and refuses to build a tag that disagrees.
+
+Since 2026-10-16 the number is <year>.1.<build>: every build, test builds
+included, takes the next build number, one above every v<year>.1.* tag and
+every installer already on the share, and tags the commit it was built from.
+Two installers never carry the same version.
 """
 
-VERSION = "0.2.0"
+VERSION = "2026.1.1"

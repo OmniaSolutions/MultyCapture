@@ -829,3 +829,221 @@ truncate away someone else's events.
   never recorded, but taking away the obvious way to stop is a worse tool.
 - *Filter it when the document is generated.* The event and the screenshot would
   still be in the capture, and the capture is what a later re-render reads.
+
+
+---
+
+## 2026-10-15 — Test recordings ask UI Automation for the clicked control, through comtypes
+
+**Decision.** A new capture mode, `test`, stores on every click the element the
+accessibility API finds under the pointer (`Event.element`). On Windows it is
+one `IUIAutomation::ElementFromPointBuildCache` call through `comtypes`, made
+inside the input hook before the screenshot, with UIA's timeouts lowered to
+250 ms. `PlatformBackend.element_at` returns `None` on Linux for now.
+
+**Rationale.** The aim is a recording a machine can replay and check, and the
+documentation output could not support it: OCR names a control by its pixels
+("Fron; Plane" for "Front Plane") and nothing at all where there is no text.
+Measured on a VM with Inventor 2025 and SolidWorks 2025 open, sampling a
+336-point grid twice: a lookup takes 3.3 ms median with the cache request,
+about 4.5 ms without it; OCR of a label took about 95 ms (entry of 2026-08-12).
+Inventor's ribbon buttons come back with stable ids (`AppEditLinksCmd`) and
+SolidWorks' feature tree with its item names (`Extrude2`).
+
+Three measured or documented facts set the details:
+
+- pynput 1.8.2 calls `on_click` from inside the low-level hook procedure
+  (read in its source), and Windows silently removes a low-level hook that
+  overruns `LowLevelHooksTimeout`, at most one second (Microsoft's
+  `LowLevelMouseProc` documentation). Hence one round trip, and no ancestor
+  walk in the hook: walking up to the window took 13 ms median and up to 65 ms.
+- Importing comtypes and generating the UIA module took about one second; the
+  first client in a process another ~70 ms before its first answer, later ones
+  ~6 ms. `Recorder.start` therefore prepares and warms the lookup, and each
+  thread creates its own client, since COM objects belong to their thread.
+- UIA waits 2 s to connect and 20 s for an answer by default — long enough for
+  a hung application to get the hook removed. Against a window that blocks on
+  `WM_GETOBJECT` (`tests/_hung_window.py`), the lookup took 18 s with the
+  default timeouts and 243 ms, returning `None`, with them at 250 ms. A Win32
+  button whose thread merely sleeps does not test this: Windows reads its text
+  without asking the thread, and the lookup answered in 5 ms.
+
+**Alternatives rejected.**
+
+- *pywinauto.* Found the identical element at 672 of 672 points and was no
+  faster (4.5 ms); it adds pywin32, which the Windows backend avoids by using
+  ctypes. Worth reconsidering for the replay side, where finding elements again
+  is the job.
+- *uiautomation (yinkaisheng).* Same answers, same speed, Windows-only, and a
+  10,000-line module for one call.
+- *A cross-platform library.* None could answer "what is under this point" on
+  every platform: xa11y has no hit test, pyautoassist's recorder hit-tests on
+  Windows only, terminator supports Windows only.
+- *AT-SPI on Linux, now.* Measured on XFCE: fast (2–6 ms), but GTK3's
+  `get_accessible_at_point` stops at notebook containers and SWT panels, Chrome
+  exposed only its frame, and Qt applications and Thunderbird were not on the
+  bus. Suspended until there is a Linux target that needs it.
+
+**Ancestors, read in the hook as well.** A selector that survives a moved
+window needs the chain of containers above the element, and the plan was to
+walk it off the hook thread. Measured on the VM against a dialog in another
+process, that cannot work: from an element whose window has closed, the walk
+returns an empty chain without raising — so it would silently lose exactly the
+clicks that close a dialog (OK, Save, Cancel). Caching the ancestors with the
+element is not possible either: a cache request with `TreeScope_Ancestors`
+fails with E_INVALIDARG. So the walk runs in the hook, right after the element,
+one `GetParentElementBuildCache` per level in the control view, stopping at
+the desktop (not stored). It takes 3-9 ms on a plain dialog (the first walk in
+a process took 54 ms once, so the warm-up does one); on CAD interfaces this
+morning's grid measured 13 ms median and up to ~65 ms. A 150 ms budget stops
+it from starting further calls; a chain cut short is marked
+`ancestors_complete: false`.
+
+End to end on the VM, real hooks and an injected click on an OK button that
+destroys its dialog: the recorded element is "OK" with the dialog as its one
+ancestor. The whole click handler took 325-425 ms per click, of which
+`element_at` with the walk was 19-22 ms; the screen grab (62-98 ms) and the PNG
+save (241-334 ms) take the rest, and they take the same in a documentation
+recording (301-501 ms). That cost was already inside the hook before this
+change.
+
+**Not covered yet.** Double-click and drag, clipboard, the state expected
+after each step, any user interface for choosing the mode, and the replay
+engine. The walk has not been timed end to end on a CAD. SolidWorks' CommandManager buttons and its graphics area expose no
+element of their own, so OCR or image matching stays necessary there.
+
+## 2026-10-16 — Screenshots are saved off the input hook; a slow ancestor walk is finished there too
+
+**Decision.** The click handler grabs the screen and reads the element, then
+hands the event to a writer thread (`SessionWriter.submit`, thread
+`multycapture-writer`), which saves the PNG and appends the line to
+`events.jsonl`, in order. The ancestor walk gets 50 ms inside the hook; a chain
+cut short carries `ElementInfo.resume_walk`, which the writer thread runs before
+the line is written, with up to 1 s more. The tray's "discard the last click"
+first waits for the queue (outside the recorder's lock).
+
+**Rationale.** Measured on the VM, a click spent 300-500 ms inside the hook,
+two thirds of it saving the PNG (entry of 2026-10-15) — a third of the second
+after which Windows drops the hook, before any slow element lookup. With the
+save moved out, the same three-dialog script measured 46-108 ms per click in a
+test recording (element 11-17 ms, grab 35-92 ms) and 49-97 ms in a
+documentation one; the save, 156-275 ms, now runs on the writer thread.
+
+The walk budget comes from the CAD VM (Inventor 2025 and SolidWorks 2025, the
+336-point grid twice). With the walk wholly in the hook (150 ms budget) the
+handler peaked at 227-231 ms on Inventor and left 6-7 chains incomplete per
+pass. Each container of Inventor's ribbon (`Semplificazione`, `id_TabAssemble`,
+`Assembly`, `Ribbon`) costs 30-40 ms to cross, against about 1.5 ms for a
+Win32 level; the raw view costs the same. With 50 ms in the hook and the rest
+on the writer thread: hook median 11.6-12.2 ms, p95 about 91 ms, maximum
+125.7-130.5 ms; 29-30 Inventor points per pass needed the resume (median about
+58 ms, at most 108 ms), and all 672 chains came out complete. A walk that meets
+a missing parent before the desktop — the window has closed — is now marked
+incomplete rather than complete.
+
+**Alternatives rejected.**
+
+- *Faster PNG compression in the hook.* On a 1920×976 shot, level 6 took 86 ms
+  (370 KB), level 1 61 ms (401 KB), level 0 41 ms: about 30% saved, with the
+  save still in the hook.
+
+**Costs accepted.**
+
+- If the process dies, the events still in the queue are lost; the lines
+  already written stay valid (`events.jsonl` is still appended line by line).
+- The queue has no bound: each waiting event holds its grabbed image, about
+  6 MB for a full-HD screen. Clicks faster than one save every ~200 ms for a
+  long time would grow it; not seen in use.
+
+**Not covered yet.** The grab itself stays in the hook (35-206 ms measured on
+the VM). The whole click — hooks, grab and element together — has not been run
+on the CAD VM, which has no pynput or mss installed.
+
+## 2026-10-16 — The recording mode is chosen in the tray
+
+**Decision.** A "Recording mode" submenu offers *Documentation* (the default)
+and *Test*; the choice is stored under `capture_mode` with the other tray
+settings and passed to the recorder, which writes it into `session.json`. The
+submenu is disabled from Start (countdown included) until the recording is over,
+because the mode holds for the whole session. `mc record --mode` does the same
+from the command line. An unknown stored value falls back to documentation.
+
+**Rationale.** The tray started every recording with the default
+configuration, so test recordings could only be made from the tests. A test
+recording still produces the document, as any other (covered by a test).
+
+**Linux.** The choice is offered there too, although `element_at` returns
+nothing on Linux yet: the AT-SPI lookup is the next step (limits measured
+2026-10-16: jeepney over D-Bus rather than gi, X11 for the window on top, a
+walk of our own instead of GTK's hit test, accessibility switched on before
+the application starts). Until then the user guide says so.
+
+
+---
+
+## 2026-10-16 — A click records the keys held down with it
+
+**Decision.** `ClickDetail.keys` (schema 0.3) lists the keys down at the
+moment of the click: the modifiers the recorder already tracked, then any other
+key still held. The document says "Ctrl+click …" and draws the keys as caps
+under the mouse glyph; a run of clicks is merged only when the keys match too.
+A letter still held at the click belongs to the click: it is taken off the end
+of the pending text, so it is not also a "Type" step.
+
+**Rationale.** A Ctrl+click and a click do different things, and the step said
+"Click" for both. Measured on the user's desktop first (input probe, 2026-10-16):
+Ctrl and Shift arrive during clicks and drags with every button, and a held
+letter autorepeats as more presses with one release, so held keys are a set
+keyed by `Listener.canonical()`, not a count of presses. Ctrl+B with Ctrl
+released first reports `'b'` both ways on X11, and `'\x02'` then `'b'` on
+Windows, which `canonical()` maps to the same key — no key is left stuck.
+
+**Not covered.** A letter tapped just before a click (the WebGL viewer's `b`,
+which toggles a bounding box) stays a "Type “b”" step: the recorder cannot tell
+an application shortcut from text. Keys held at a release with `capture_on` =
+up are recorded the same way. Pillow's floor rises to 10.1 for
+`ImageFont.load_default(size=...)`, the font of the key caps.
+
+---
+
+## 2026-12-05 — A finished recording can be handed to another program
+
+**Decision.** `--on-finish PROGRAM` (tray, `mc tray`, `mc record`) starts
+`PROGRAM` once a recording is over, with the path of a manifest written into
+the session folder, `finish.json`, as its only argument; `--context FILE`
+passes a JSON object through it untouched. The tray hands the recording over
+after the automatic document, with its path, and at once when no document is
+built. The tray's two ways of stopping (the menu, the hotkey seen by the poll)
+now share one path, `_recording_over`, which does the notification, the
+document and the hand-over. The format is in `CAPTURE_SPEC.md` §10.
+
+**Rationale.** OmniaSolutions wants its programs to let users report a problem
+by recording it: the open part (this program) manages the recording, a closed
+program of theirs sends it and opens a support ticket — by web service when
+the product has an activation code, by a mail to support otherwise (Matteo,
+2026-12-05). The same reporting program is also to be started from the error
+dialogs of those products, so it cannot live inside MultyCapture anyway.
+
+**Alternatives rejected.**
+
+- *A Python function loaded in-process (entry point or plugin folder).* The
+  frozen build cannot import a package installed beside it, a crash in the
+  plugin would take the recorder down, and a closed plugin loaded into this
+  GPL program would form one work with it; a separate program started with a
+  file is at arm's length. Matteo agreed on the separate program, built with
+  Nuitka.
+- *A command line with arguments in place of a program path.* Quoting differs
+  between platforms and a shell would be one more thing to escape; everything
+  the program needs goes into the manifest or the context instead.
+- *Sending mail from MultyCapture or the customer's machine over SMTP.* It
+  would need credentials shipped inside a binary, and outgoing mail ports are
+  often closed; how to send is the reporting program's business.
+- *Skipping the hand-over for an empty recording.* The program may have more
+  to report than the steps (the error a product showed), so it is told and
+  decides; `event_count` says there is nothing recorded.
+
+**Not covered yet.** A mode in which another program starts a recording and
+gets it back without the tray menu (`mc report`), and the dialog asking the
+user to describe the problem, come next. The hand-over is tested on Linux;
+the Windows flags (`DETACHED_PROCESS`, a `.bat` as the program in the test)
+have not run on Windows yet.
