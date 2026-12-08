@@ -14,6 +14,14 @@
 # runs detached in the guest and is followed through its log and status file on
 # the share: a build held on a guestcontrol pipe blocks once the pipe fills.
 #
+# It runs in the desktop session of the user, as a scheduled task: the tests
+# that read real windows (UI Automation) need a visible desktop, and the build
+# VM does not log in by itself. When nobody is logged in, the script logs the
+# user in with the VM's keyboard (the password of VBOX_PASSFILE). Seen on
+# 2026-12-08: run through guestcontrol, with no one logged in, 6 element tests
+# failed on "The desktop must be visible" and 6 QSettings tests read back
+# nothing.
+#
 # The result, on the build share:
 #   Software/OmniaSolutions/MultyCapture/
 #       MultyCapture-Setup-<version>.exe     the installer
@@ -31,7 +39,7 @@ BUILD_VM="${BUILD_VM:-OdooPLM 2.12 Compile}"
 VBOX_USER="${VBOX_USER:-uomnia}"
 VBOX_PASSFILE="${VBOX_PASSFILE:-$HOME/.vbox_uomnia}"
 SHARE="${SHARE:-$HOME/workspace_virtual_machine/share}"
-GUEST_SHARE="${GUEST_SHARE:-Z:}"
+GUEST_SHARE="${GUEST_SHARE:-\\\\VBoxSvr\\share}"   # not Z:, a mapping the desktop session may not have
 GUEST_PYTHON="${GUEST_PYTHON:-%LOCALAPPDATA%\\Programs\\Python\\Python312\\python.exe}"
 POLL_SECONDS="${POLL_SECONDS:-20}"
 MAX_MINUTES="${MAX_MINUTES:-60}"
@@ -85,6 +93,22 @@ stop_vm() {
         --exe 'C:\Windows\System32\cmd.exe' -- cmd.exe /c 'shutdown /s /f /t 0' >/dev/null 2>&1
 }
 trap stop_vm EXIT
+
+guest() {
+    VBoxManage guestcontrol "$BUILD_VM" run --username "$VBOX_USER" --passwordfile "$VBOX_PASSFILE" \
+        --exe 'C:\Windows\System32\cmd.exe' -- cmd.exe /c "$@" 2>&1 | tr -d '\r'
+}
+console_user() { guest 'query user' | grep -i " console "; }
+if [ -z "$(console_user)" ]; then
+    echo "== logging $VBOX_USER in on the VM's desktop"
+    VBoxManage controlvm "$BUILD_VM" keyboardputscancode 1c 9c    # Enter: away from the lock screen
+    sleep 3
+    VBoxManage controlvm "$BUILD_VM" keyboardputstring "$(tr -d '\n' < "$VBOX_PASSFILE")"
+    VBoxManage controlvm "$BUILD_VM" keyboardputscancode 1c 9c
+    for _ in $(seq 1 24); do [ -n "$(console_user)" ] && break; sleep 5; done
+    [ -n "$(console_user)" ] || die "$VBOX_USER is not logged in on the desktop of $BUILD_VM."
+    sleep 20    # the desktop and the shares of the session
+fi
 
 echo "MultyCapture $(git -C "$REPO" branch --show-current) at $REF = $SHORT, version $VERSION"
 [ -z "$(git -C "$REPO" status --porcelain --untracked-files=no)" ] \
@@ -140,12 +164,12 @@ line() { printf '%s\n' "$1"; }
 } | sed 's/$/\r/' > "$SCRIPTS/multycapture.bat"
 rm -f "$LOGS/multycapture.status" "$LOGS/multycapture.log"
 
-echo "== building in $BUILD_VM"
-VBoxManage guestcontrol "$BUILD_VM" start \
-    --username "$VBOX_USER" --passwordfile="$VBOX_PASSFILE" \
-    --exe 'C:\Windows\System32\cmd.exe' \
-    -- cmd.exe /c "$G\\_build\\scripts\\multycapture.bat" >/dev/null \
-    || die "Could not start the build in $BUILD_VM."
+echo "== building in $BUILD_VM, in the desktop session"
+# A start date in the past: the task never starts by itself, /Run starts it.
+guest "schtasks /Create /F /TN mc_build /SC ONCE /SD 01/01/2020 /ST 00:00 /IT /RU $VBOX_USER /TR \\\\VBoxSvr\\share\\_build\\scripts\\multycapture.bat" \
+    | grep -q SUCCESS || die "Could not create the build task in $BUILD_VM."
+guest 'schtasks /Run /TN mc_build' | grep -q SUCCESS || die "Could not start the build task in $BUILD_VM."
+guest 'schtasks /Delete /F /TN mc_build' >/dev/null
 
 deadline=$(( $(date +%s) + MAX_MINUTES * 60 ))
 shown=""
