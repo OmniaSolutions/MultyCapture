@@ -170,15 +170,6 @@ if errorlevel 8 (
   exit /b 1
 )
 
-rem And the frozen folder itself: the OmniaSolutions products install it as
-rem multycapture\ beside them, to record a problem report
-rem (tools/publish_windows_build.sh puts it on the build share).
-robocopy "%MC_WORK%\dist\MultyCapture" "%SRC%\dist-win\multycapture" /MIR /NFL /NDL /NJH /NJS /NP
-if errorlevel 8 (
-  echo ERROR: could not copy the frozen folder back to %SRC%\dist-win\multycapture
-  exit /b 1
-)
-
 echo.
-echo == BUILD OK -- dist-win\MultyCapture-Setup-%VERSION%.exe and dist-win\multycapture
+echo == BUILD OK -- dist-win\MultyCapture-Setup-%VERSION%.exe
 exit /b 0
