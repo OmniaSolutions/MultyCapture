@@ -168,6 +168,14 @@ echo "== building in $BUILD_VM, in the desktop session"
 # A start date in the past: the task never starts by itself, /Run starts it.
 guest "schtasks /Create /F /TN mc_build /SC ONCE /SD 01/01/2020 /ST 00:00 /IT /RU $VBOX_USER /TR \\\\VBoxSvr\\share\\_build\\scripts\\multycapture.bat" \
     | grep -q SUCCESS || die "Could not create the build task in $BUILD_VM."
+# The VM reports a battery (VirtualBox passes the host's power state), and
+# schtasks makes tasks that do not start on batteries: the task stays "Queued"
+# and nothing runs (seen 2026-12-08). Allowed for this task only.
+printf '%s\r\n' 'param([string]$Name)' \
+    '$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries' \
+    'Set-ScheduledTask -TaskName $Name -Settings $settings | Out-Null' > "$SCRIPTS/allow_on_battery.ps1"
+guest "powershell.exe -NoProfile -ExecutionPolicy Bypass -File $G\\_build\\scripts\\allow_on_battery.ps1 -Name mc_build" \
+    | grep -q . && die "Could not let the build task start on batteries in $BUILD_VM."
 guest 'schtasks /Run /TN mc_build' | grep -q SUCCESS || die "Could not start the build task in $BUILD_VM."
 guest 'schtasks /Delete /F /TN mc_build' >/dev/null
 
