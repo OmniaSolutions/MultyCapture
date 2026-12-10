@@ -78,3 +78,11 @@ coll = COLLECT(
     upx_exclude=[],
     name="MultyCapture",
 )
+
+# The GPL beside the executable, where whoever receives the folder sees it: the
+# installers ship this folder, and so do the OmniaSolutions products that start
+# MultyCapture to record a problem report (multycapture\ in their install
+# folder). PyInstaller 6 puts datas under _internal\, so it is copied here.
+import shutil  # noqa: E402
+
+shutil.copyfile(os.path.join(ROOT, "LICENSE"), os.path.join(DISTPATH, "MultyCapture", "LICENSE"))

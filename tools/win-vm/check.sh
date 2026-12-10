@@ -11,7 +11,7 @@
 #
 #   bash tools/win-vm/check.sh                        # the suite
 #   bash tools/win-vm/check.sh tests/test_ai.py -q    # part of it
-#   bash tools/win-vm/check.sh --build                # tests, freeze, installer
+#   (the build: tools/build_windows.sh, on the build VM "OdooPLM 2.12 Compile")
 #
 # Configure with environment variables, or tools/win-vm/vm.conf if you prefer
 # a file (gitignored -- it is not committed and must not be):
@@ -104,8 +104,9 @@ guest_script="\\\\VBoxSvr\\$SHARE\\$(echo "$rel" | tr '/' '\\')\\tools\\win-vm\\
 
 mode="test"
 if [ "${1:-}" = "--build" ]; then
-  mode="build"
-  shift
+  # Every OmniaSolutions Windows build of a Python 3 program runs on the build VM
+  # "OdooPLM 2.12 Compile" (Matteo, 2026-12-08): this loop is for the tests.
+  die "the Windows build runs on the build VM: bash tools/build_windows.sh"
 fi
 
 say "$VM: $mode"
