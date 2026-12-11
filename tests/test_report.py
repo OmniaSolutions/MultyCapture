@@ -197,7 +197,8 @@ def test_the_dialog(qapp):
 
 
 def test_the_dialog_says_what_is_sent(qapp):
-    notice = report_dialog.ReportDialog(3).findChild(report_dialog.QLabel, "privacy")
+    dialog = report_dialog.ReportDialog(3)  # kept: the label dies with it
+    notice = dialog.findChild(report_dialog.QLabel, "privacy")
     assert notice is not None
     text = notice.text()
     for what in ("screenshot of the whole screen", "text typed", "password",
