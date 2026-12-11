@@ -196,6 +196,15 @@ def test_the_dialog(qapp):
         report_dialog.QLabel).text()
 
 
+def test_the_dialog_says_what_is_sent(qapp):
+    notice = report_dialog.ReportDialog(3).findChild(report_dialog.QLabel, "privacy")
+    assert notice is not None
+    text = notice.text()
+    for what in ("screenshot of the whole screen", "text typed", "password",
+                 "this description", "logs", "Cancel sends nothing"):
+        assert what in text
+
+
 def test_the_manifest_carries_the_description(capture):
     _, session_dir = capture
     assert finish.build_manifest(session_dir, 2, description="Wrong total.")["description"] == "Wrong total."
