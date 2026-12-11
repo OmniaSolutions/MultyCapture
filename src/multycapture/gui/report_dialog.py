@@ -14,6 +14,15 @@ from PySide6.QtWidgets import (
 )
 
 
+PRIVACY_NOTICE = (
+    "What Send sends: the screenshot of the whole screen taken at every "
+    "action, the text typed while recording (a password too, if one was "
+    "typed) and this description. The program that asked for the report may "
+    "add its own logs and information about this computer. Cancel sends "
+    "nothing: the recording stays on this computer."
+)
+
+
 class ReportDialog(QDialog):
     """A few lines on what went wrong, then Send or Cancel.
 
@@ -42,6 +51,15 @@ class ReportDialog(QDialog):
         self.text = QPlainTextEdit()
         self.text.setPlaceholderText("What went wrong?")
         layout.addWidget(self.text)
+
+        # What leaves the computer, said before Send (Matteo, 2026-12-11).
+        # Nothing filters the recording: a password typed while it ran is in
+        # it. The program the report is handed to (finish) decides what it
+        # adds; OmniaProblemReport adds its logs and the system's events.
+        self.privacy = QLabel(PRIVACY_NOTICE)
+        self.privacy.setObjectName("privacy")
+        self.privacy.setWordWrap(True)
+        layout.addWidget(self.privacy)
 
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel, parent=self)
         buttons.button(QDialogButtonBox.Ok).setText("Send")
