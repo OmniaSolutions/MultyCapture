@@ -56,6 +56,10 @@ install -m 0644 "$ROOT/packaging/assets/multycapture.png" \
   "$PKG/usr/share/icons/hicolor/256x256/apps/multycapture.png"
 
 # Control metadata
+# libgl1: Qt does not import without libGL.so.1, so the tray crashed at start.
+# libxcb-randr0, -render0, -shm0, -xfixes0: mss looks them up among the system's
+# libraries, not in the bundle, and without them every screenshot is missing
+# (seen on Debian 11, 2026-12-12).
 INSTALLED_KB="$(du -sk "$PKG/opt" | cut -f1)"
 cat > "$PKG/DEBIAN/control" <<EOF
 Package: multycapture
@@ -65,7 +69,7 @@ Priority: optional
 Architecture: ${ARCH}
 Maintainer: ${MAINTAINER}
 Installed-Size: ${INSTALLED_KB}
-Depends: libxcb1, libxcb-cursor0, libxkbcommon-x11-0, libegl1, libglib2.0-0, libfontconfig1, libdbus-1-3
+Depends: libxcb1, libxcb-cursor0, libxkbcommon-x11-0, libegl1, libglib2.0-0, libfontconfig1, libdbus-1-3, libgl1, libxcb-randr0, libxcb-render0, libxcb-shm0, libxcb-xfixes0
 Recommends: tesseract-ocr
 Description: Fast-track screencasts into step-by-step documentation
  MultyCapture records every mouse click and keystroke, each with a screenshot and
