@@ -107,6 +107,11 @@ Keystrokes are consolidated: typing `ACME Ltd` is one step that says so, rather
 than eight. Shortcuts and special keys — Enter, Tab, Ctrl+S — stay separate,
 because they are actions rather than text.
 
+A key held down while you click belongs to the click. The step reads
+"Ctrl+click" or "Ctrl+Shift+right-click", and the keys are drawn under the
+mouse icon on the screenshot. This works for ordinary keys too, not only Ctrl,
+Alt, Shift and Win: holding B while clicking gives "B+click".
+
 ---
 
 ## The document you get
@@ -386,6 +391,16 @@ page (no template question, no AI, and it is not opened), hands everything to
 **Cancel**, there or in the menu, hands nothing over and quits; the recording
 stays in the captures folder. A report does not change the settings of your
 own tray.
+
+**What Send sends.** The window says it before you press the button:
+
+- a screenshot of the whole screen at every action;
+- the text typed while recording, a password too: nothing filters it;
+- the description you write.
+
+The program that asked for the report may add its own logs and information
+about the computer. If something was recorded that should not leave the
+computer, press **Cancel** and record the problem again without it.
 
 `mc doc [SESSION]`:
 
