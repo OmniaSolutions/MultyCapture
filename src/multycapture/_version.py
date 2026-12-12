@@ -24,4 +24,4 @@ every installer already on the share, and tags the commit it was built from.
 Two installers never carry the same version.
 """
 
-VERSION = "2026.1.3"
+VERSION = "2026.1.4"
