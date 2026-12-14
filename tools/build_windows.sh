@@ -32,6 +32,14 @@
 #       multycapture.version                 its version and commit
 # and the commit is tagged v<version> here (pushing the tag is the operator's).
 # A VM this script started is shut down at the end.
+#
+# With a link token of OmniaCLI (~/.omniacli-build-token, or OMNIACLI_TOKEN /
+# OMNIACLI_TOKEN_FILE) the VM is OmniaCLI's machine OMNIACLI_MACHINE
+# (build-windows, its account uomnia): a first job starts it when it is off,
+# the user is logged in on its desktop with its keyboard as before, and the
+# build is a job that starts the scheduled task and waits inside the VM until
+# the task ends, so OmniaCLI never sees the VM idle while it builds. OmniaCLI
+# shuts the VM down when no command came for 10 minutes.
 
 set -u
 
@@ -71,8 +79,16 @@ fi
 
 command -v VBoxManage >/dev/null 2>&1 || die "VBoxManage not found."
 [ -f "$VBOX_PASSFILE" ] || die "No password file for $VBOX_USER at $VBOX_PASSFILE."
+OMNIACLI_MACHINE="${OMNIACLI_MACHINE:-build-windows}"
+through_omniacli() { [ -n "${OMNIACLI_TOKEN:-}${OMNIACLI_TOKEN_FILE:-}" ] || [ -f "$HOME/.omniacli-build-token" ]; }
 STARTED=""
-if ! VBoxManage list runningvms | grep -q "\"$BUILD_VM\""; then
+if through_omniacli; then
+    # a job, not `omniacli machine action start`: a start asked by hand keeps
+    # the VM running for good, a job's start shuts it down when it is idle
+    echo "== $BUILD_VM through OmniaCLI's machine $OMNIACLI_MACHINE"
+    omniacli machine script --timeout 600 --label "MultyCapture: the VM up" --wait "$OMNIACLI_MACHINE" \
+        'C:\Windows\System32\cmd.exe' /c ver || die "OmniaCLI could not start $OMNIACLI_MACHINE (above)."
+elif ! VBoxManage list runningvms | grep -q "\"$BUILD_VM\""; then
     echo "== starting $BUILD_VM"
     VBoxManage startvm "$BUILD_VM" --type headless >/dev/null || die "Could not start $BUILD_VM."
     STARTED=1
@@ -123,8 +139,9 @@ line() { printf '%s\n' "$1"; }
 {
     line '@echo off'
     line "call :body > $G\\_build\\logs\\multycapture.log 2>&1"
-    line "> $G\\_build\\logs\\multycapture.status echo EXIT %errorlevel%"
-    line 'exit /b 0'
+    line 'set "STEP_EXIT=%errorlevel%"'
+    line "> $G\\_build\\logs\\multycapture.status echo EXIT %STEP_EXIT%"
+    line 'exit /b %STEP_EXIT%'
     line ':body'
     line 'setlocal'
     line 'set WORK=%USERPROFILE%\mc_build'
@@ -176,8 +193,31 @@ printf '%s\r\n' 'param([string]$Name)' \
     'Set-ScheduledTask -TaskName $Name -Settings $settings | Out-Null' > "$SCRIPTS/allow_on_battery.ps1"
 guest "powershell.exe -NoProfile -ExecutionPolicy Bypass -File $G\\_build\\scripts\\allow_on_battery.ps1 -Name mc_build" \
     | grep -q . && die "Could not let the build task start on batteries in $BUILD_VM."
-guest 'schtasks /Run /TN mc_build' | grep -q SUCCESS || die "Could not start the build task in $BUILD_VM."
-guest 'schtasks /Delete /F /TN mc_build' >/dev/null
+if through_omniacli; then
+    # the job starts the task and waits for its status file, inside the VM
+    printf '%s\r\n' '@echo off' \
+        'schtasks /Run /TN mc_build >nul || (echo Could not start the build task & exit /b 1)' \
+        'schtasks /Delete /F /TN mc_build >nul' \
+        'echo the build runs in the desktop session' \
+        'set /a n=0' \
+        ':wait' \
+        "if exist $G\\_build\\logs\\multycapture.status goto done" \
+        'set /a n+=1' \
+        "if %n% geq $((MAX_MINUTES * 4)) (echo still running after $MAX_MINUTES minutes & exit /b 1)" \
+        'ping -n 16 127.0.0.1 >nul' \
+        'goto wait' \
+        ':done' \
+        "for /f \"tokens=2\" %%e in ($G\\_build\\logs\\multycapture.status) do exit /b %%e" \
+        'exit /b 1' > "$SCRIPTS/multycapture_wait.bat"
+    code=0
+    omniacli machine script --timeout $((MAX_MINUTES * 60 + 300)) --label "MultyCapture $VERSION" --wait \
+        "$OMNIACLI_MACHINE" 'C:\Windows\System32\cmd.exe' /c "$G\\_build\\scripts\\multycapture_wait.bat" || code=$?
+    [ "$code" != 2 ] || die "OmniaCLI did not run the build on $OMNIACLI_MACHINE (above)."
+    [ -f "$LOGS/multycapture.status" ] || die "The build did not finish. The log is $LOGS/multycapture.log."
+else
+    guest 'schtasks /Run /TN mc_build' | grep -q SUCCESS || die "Could not start the build task in $BUILD_VM."
+    guest 'schtasks /Delete /F /TN mc_build' >/dev/null
+fi
 
 deadline=$(( $(date +%s) + MAX_MINUTES * 60 ))
 shown=""

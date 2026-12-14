@@ -1,6 +1,6 @@
 # MultyCapture — User Guide
 
-Applies to version 2026.1.5.
+Applies to version 2026.1.6.
 
 MultyCapture watches you do something once and writes down how you did it. It
 records every click and keystroke with a screenshot and the name of the window
@@ -33,7 +33,7 @@ to your text if you switch the AI on.
 **Debian / Ubuntu**
 
 ```bash
-sudo dpkg -i multycapture_2026.1.5_amd64.deb
+sudo dpkg -i multycapture_2026.1.6_amd64.deb
 sudo apt-get -f install      # only if dpkg reports missing dependencies
 ```
 
@@ -379,13 +379,15 @@ the tray says so; the recording is kept either way.
 
 ### Reporting a problem (`mc report`)
 
-`mc report --on-finish PROGRAM [--context FILE]` is what another application
+`mc report --on-finish PROGRAM [--context FILE] [--description TEXT]` is what another application
 starts when its user wants to report a problem. The tray icon appears and the
 recording starts by itself after the start delay; the user reproduces the
 problem and stops it — Ctrl+Alt+Q, a click on the icon, or **Stop and describe
 the problem** in its menu, which offers only that and **Cancel the report**.
 
-A window then asks what went wrong. **Send** builds the document on a blank
+A window then asks what went wrong. When the other application already asked
+it, it passes the text with `--description TEXT`: the window shows it, to be
+confirmed or completed instead of written again. **Send** builds the document on a blank
 page (no template question, no AI, and it is not opened), hands everything to
 `PROGRAM` with the description in `finish.json`, and MultyCapture quits.
 **Cancel**, there or in the menu, hands nothing over and quits; the recording

@@ -1085,3 +1085,25 @@ user cannot answer about a report for somebody else.
 
 **Not covered yet.** Run on Linux only (offscreen and Xvfb); a recording made
 from a real product's error dialog, on Windows, has not been tried.
+
+---
+
+## 2026-12-14 — `mc report --description`: the text written before the recording
+
+**Decision.** `mc report` takes `--description TEXT`, what the user already
+wrote about the problem in the program that starts the report. The dialog at
+the end shows it in its field and asks to confirm or complete it; what is in
+the field at Send is the whole `description` of `finish.json`.
+
+**Rationale.** OmniaSolutions' report form now asks for a description before
+it offers the recording, since a report may also go without one (Matteo,
+2026-12-14). Asking the same question again on an empty field made the user
+write it twice. The question still comes at the end, for the reason given on
+2026-12-05: the user knows what to say once they have reproduced the problem.
+
+**Alternatives rejected.**
+
+- *Reading `description` from the `--context` object.* The context is the
+  other program's and MultyCapture never reads it (CAPTURE_SPEC, section 10).
+- *Not asking at the end when there is a text already.* What the recording
+  showed could not be added, and the dialog also says what is sent.
