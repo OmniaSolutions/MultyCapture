@@ -93,6 +93,7 @@ class TrayApp:
         on_finish: Optional[str] = None,
         context: Optional[dict] = None,
         report: bool = False,
+        description: str = "",
     ) -> None:
         # Resolved here rather than as a default argument so tests can point it
         # somewhere else without the module-import-time value getting baked in.
@@ -104,11 +105,12 @@ class TrayApp:
         # (session dir, event count) waiting for its document to be built
         self._finish_pending: Optional[tuple[str, int]] = None
         # Report mode: one recording for another program, then quit. What the
-        # user wrote about the problem goes to the finish action with it.
+        # user wrote about the problem goes to the finish action with it;
+        # ``description`` is what they had written before the recording.
         if report and not on_finish:
             raise ValueError("a report needs a finish action: the program that sends it")
         self.report = report
-        self._description = ""
+        self._description = description if report else ""
         self.settings = QSettings("MultyCapture", "MultyCapture")
         self.start_delay = int(self.settings.value("start_delay", _DEFAULT_DELAY))
         self.auto_doc = self.settings.value("auto_doc", _DEFAULT_AUTO_DOC, type=bool)
@@ -608,7 +610,7 @@ class TrayApp:
         """Everything that follows a recording, however it was stopped."""
         self._notify(title, f"{count} events saved to {session_dir}")
         if self.report:
-            description = report_dialog.ask(count)
+            description = report_dialog.ask(count, description=self._description)
             if description is None:
                 self._notify("Report cancelled", f"The recording is kept in {session_dir}.")
                 self._end_report()
@@ -890,6 +892,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         "--report", action="store_true",
         help="record one problem report for the --on-finish program, then quit",
     )
+    parser.add_argument(
+        "--description", metavar="TEXT", default="",
+        help="with --report: what the user already wrote about the problem",
+    )
     # Qt takes options of its own (-style, -platform …): leave them to it.
     args, qt_args = parser.parse_known_args(sys.argv[1:] if argv is None else argv)
 
@@ -912,7 +918,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
 
     tray = TrayApp(on_finish=args.on_finish, context=context,  # noqa: F841 - kept alive by the event loop
-                   report=args.report)
+                   report=args.report, description=args.description)
     return app.exec()
 
 

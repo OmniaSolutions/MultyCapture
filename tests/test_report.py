@@ -49,7 +49,7 @@ def report(qapp, capture, monkeypatch):
 def described(monkeypatch, text):
     """The user answers the description dialog with ``text`` (None: Cancel)."""
     asked: list[int] = []
-    monkeypatch.setattr(report_dialog, "ask", lambda count, parent=None: asked.append(count) or text)
+    monkeypatch.setattr(report_dialog, "ask", lambda count, parent=None, description="": asked.append(count) or text)
     return asked
 
 
@@ -196,6 +196,26 @@ def test_the_dialog(qapp):
         report_dialog.QLabel).text()
 
 
+def test_what_was_already_written_is_there_to_complete(qapp):
+    dialog = report_dialog.ReportDialog(3, description=" I pressed Save.\n")
+    assert dialog.description() == "I pressed Save."
+    assert "confirm it" in dialog.findChild(report_dialog.QLabel).text()
+    dialog.text.insertPlainText(" Twice.")      # the cursor is at the end
+    assert dialog.description() == "I pressed Save. Twice."
+    empty = report_dialog.ReportDialog(3)       # kept: the label dies with it
+    assert "Describe the problem" in empty.findChild(report_dialog.QLabel).text()
+
+
+def test_the_tray_asks_with_what_was_already_written(report, capture, monkeypatch):
+    _, session_dir = capture
+    shown: list[str] = []
+    monkeypatch.setattr(report_dialog, "ask",
+                        lambda count, parent=None, description="": shown.append(description) or None)
+    report._description = "I pressed Save."
+    report._recording_over(str(session_dir), 2, "Recording stopped")
+    assert shown == ["I pressed Save."]
+
+
 def test_the_dialog_says_what_is_sent(qapp):
     dialog = report_dialog.ReportDialog(3)  # kept: the label dies with it
     notice = dialog.findChild(report_dialog.QLabel, "privacy")
@@ -225,6 +245,10 @@ def test_mc_report(monkeypatch, tmp_path, capsys):
     context.write_text('{"product": "OdooPLM"}')
     assert cli.main(["report", "--on-finish", "report.exe", "--context", str(context)]) == 0
     assert seen == [["--report", "--on-finish", "report.exe", "--context", str(context)]]
+
+    seen.clear()
+    assert cli.main(["report", "--on-finish", "report.exe", "--description=- it\nfails"]) == 0
+    assert seen == [["--report", "--on-finish", "report.exe", "--description=- it\nfails"]]
 
     broken = tmp_path / "broken.json"
     broken.write_text("[1]")

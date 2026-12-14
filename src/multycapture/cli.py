@@ -5,7 +5,7 @@ Usage:
               [--keyboard consolidate|every_key|shortcuts_only]
               [--mode documentation|test] [--stop COMBO]
               [--on-finish PROGRAM] [--context FILE]
-    mc report --on-finish PROGRAM [--context FILE]
+    mc report --on-finish PROGRAM [--context FILE] [--description TEXT]
 
 ``mc record`` starts a global capture session and writes a session folder under
 ``--out`` (default: the per-user captures directory, see :mod:`.paths`). Stop it
@@ -114,6 +114,9 @@ def _cmd_report(args: argparse.Namespace) -> int:
     argv = ["--report", "--on-finish", args.on_finish]
     if args.context:
         argv += ["--context", args.context]
+    if args.description:
+        # one argument: a text may start with a dash
+        argv.append(f"--description={args.description}")
     return tray_main(argv)
 
 
@@ -211,6 +214,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="record one problem report for another program: describe it, hand it over, quit",
     )
     finish.add_arguments(report)
+    report.add_argument(
+        "--description", metavar="TEXT", default="",
+        help="what the user already wrote about the problem, to confirm or complete at the end",
+    )
     report.set_defaults(func=_cmd_report)
     tray.set_defaults(func=_cmd_tray)
 

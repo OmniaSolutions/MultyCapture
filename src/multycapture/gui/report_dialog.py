@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Optional
 
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QDialog, QDialogButtonBox, QLabel, QPlainTextEdit, QVBoxLayout,
 )
@@ -28,9 +29,11 @@ class ReportDialog(QDialog):
 
     The text may stay empty: the recording, and whatever the program that
     asked for the report put in its context, may say enough on their own.
+    ``description`` is what the user already wrote in that program: it is there
+    to be confirmed or completed, not written again.
     """
 
-    def __init__(self, event_count: int, parent=None) -> None:
+    def __init__(self, event_count: int, parent=None, description: str = "") -> None:
         super().__init__(parent)
         self.setWindowTitle("MultyCapture — report a problem")
         self.setMinimumWidth(460)
@@ -41,15 +44,21 @@ class ReportDialog(QDialog):
         layout = QVBoxLayout(self)
         # events, not the steps of the document: those are condensed later
         actions = "1 action was" if event_count == 1 else f"{event_count} actions were"
-        intro = QLabel(
-            f"{actions} recorded. Describe the problem: what you were doing, "
-            "what you expected and what happened instead."
+        question = (
+            "This is the description you already gave: confirm it, or add what "
+            "you saw while recording."
+            if description.strip() else
+            "Describe the problem: what you were doing, what you expected and "
+            "what happened instead."
         )
+        intro = QLabel(f"{actions} recorded. {question}")
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
         self.text = QPlainTextEdit()
         self.text.setPlaceholderText("What went wrong?")
+        self.text.setPlainText(description.strip())
+        self.text.moveCursor(QTextCursor.End)
         layout.addWidget(self.text)
 
         # What leaves the computer, said before Send (Matteo, 2026-12-11).
@@ -72,9 +81,9 @@ class ReportDialog(QDialog):
         return self.text.toPlainText().strip()
 
 
-def ask(event_count: int, parent=None) -> Optional[str]:
+def ask(event_count: int, parent=None, description: str = "") -> Optional[str]:
     """The user's description, or ``None`` when the report was cancelled."""
-    dialog = ReportDialog(event_count, parent)
+    dialog = ReportDialog(event_count, parent, description)
     dialog.raise_()
     dialog.activateWindow()
     if dialog.exec() != QDialog.Accepted:
